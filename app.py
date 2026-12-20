@@ -41,7 +41,7 @@ def init_db():
           id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, content TEXT NOT NULL,
           updated_at TEXT NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS activity (
+        CREATE TABLE IF NOT EXISTS reply_templates (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, subject TEXT NOT NULL DEFAULT '', body TEXT NOT NULL, created_at TEXT NOT NULL);\n        CREATE TABLE IF NOT EXISTS activity (
           id INTEGER PRIMARY KEY AUTOINCREMENT, enquiry_id INTEGER, action TEXT NOT NULL,
           details TEXT, created_at TEXT NOT NULL
         );
@@ -76,8 +76,8 @@ def dashboard():
     with db() as c:
         counts = {s: c.execute("SELECT COUNT(*) FROM enquiries WHERE status=?", (s,)).fetchone()[0]
                   for s in ("new", "draft", "approved", "sent")}
-        items = c.execute("SELECT * FROM enquiries ORDER BY id DESC LIMIT 50").fetchall()
-    return render_template("dashboard.html", counts=counts, enquiries=items)
+        items = c.execute("SELECT * FROM enquiries ORDER BY id DESC LIMIT 8").fetchall()\n        total = c.execute("SELECT COUNT(*) FROM enquiries").fetchone()[0]\n        knowledge_count = c.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0]\n        recent_activity = c.execute("SELECT activity.*, enquiries.name AS customer_name FROM activity LEFT JOIN enquiries ON enquiries.id=activity.enquiry_id ORDER BY activity.id DESC LIMIT 6").fetchall()
+    return render_template("dashboard.html", counts=counts, enquiries=items, total=total, knowledge_count=knowledge_count, recent_activity=recent_activity)
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
@@ -227,6 +227,62 @@ def delete_knowledge(kid):
         c.execute("DELETE FROM knowledge WHERE id=?", (kid,))
     flash("Knowledge entry deleted.", "success")
     return redirect(url_for("knowledge_base"))
+
+
+@app.get("/customers")
+@login_required
+def customers():
+    with db() as c:
+        people = c.execute("SELECT email, MAX(name) AS name, COUNT(*) AS enquiries, MAX(created_at) AS last_seen, SUM(CASE WHEN status NOT IN ('sent','approved') THEN 1 ELSE 0 END) AS open_items FROM enquiries GROUP BY lower(email) ORDER BY last_seen DESC").fetchall()
+    return render_template("customers.html", customers=people)
+
+@app.route("/templates", methods=["GET", "POST"])
+@login_required
+def reply_templates():
+    if request.method == "POST":
+        title=request.form.get("title","").strip()
+        subject=request.form.get("subject","").strip()
+        body=request.form.get("body","").strip()
+        if title and body:
+            with db() as c:
+                c.execute("INSERT INTO reply_templates(title,subject,body,created_at) VALUES(?,?,?,?)",(title[:120],subject[:200],body[:5000],now()))
+            flash("Reply template saved.","success")
+        else:
+            flash("A template name and reply body are required.","error")
+        return redirect(url_for("reply_templates"))
+    with db() as c:
+        templates=c.execute("SELECT * FROM reply_templates ORDER BY id DESC").fetchall()
+    return render_template("templates.html",templates=templates)
+
+@app.post("/templates/<int:tid>/delete")
+@login_required
+def delete_reply_template(tid):
+    with db() as c:
+        c.execute("DELETE FROM reply_templates WHERE id=?",(tid,))
+    flash("Reply template deleted.","success")
+    return redirect(url_for("reply_templates"))
+
+@app.get("/analytics")
+@login_required
+def analytics():
+    with db() as c:
+        total=c.execute("SELECT COUNT(*) FROM enquiries").fetchone()[0]
+        counts={st:c.execute("SELECT COUNT(*) FROM enquiries WHERE status=?",(st,)).fetchone()[0] for st in ("new","draft","approved","sent")}
+        daily=c.execute("SELECT substr(created_at,1,10) AS day, COUNT(*) AS total FROM enquiries GROUP BY day ORDER BY day DESC LIMIT 7").fetchall()
+        knowledge_count=c.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0]
+        customer_count=c.execute("SELECT COUNT(DISTINCT lower(email)) FROM enquiries").fetchone()[0]
+    return render_template("analytics.html",total=total,counts=counts,daily=list(reversed(daily)),knowledge_count=knowledge_count,customer_count=customer_count)
+
+@app.get("/settings")
+@login_required
+def settings():
+    checks=[
+      ("AI drafting",bool(os.environ.get("OPENAI_API_KEY")),"Requires an API key and may incur usage charges."),
+      ("Outgoing email",all(os.environ.get(k) for k in ("SMTP_HOST","SMTP_USER","SMTP_PASSWORD","FROM_EMAIL")),"SMTP must be configured before replies can be sent."),
+      ("Admin login",bool(os.environ.get("ADMIN_EMAIL") and os.environ.get("ADMIN_PASSWORD")),"Configured through private hosting environment variables."),
+      ("Persistent database",bool(os.environ.get("DATABASE_PATH")),"Default SQLite storage may not survive every host restart or redeploy.")
+    ]
+    return render_template("settings.html",checks=checks)
 
 @app.get("/health")
 def health():
