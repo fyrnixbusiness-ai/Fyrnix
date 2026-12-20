@@ -37,6 +37,20 @@ def build_enquiry_brief(item):
         actions.append("Prepare a quote using current approved pricing only.")
     if not actions:
         actions.append("Review the request and identify the next customer-service action.")
+    confirmed = []
+    if guests: confirmed.append("Party size: " + guests.group(1))
+    if adults: confirmed.append("Adults: " + adults.group(1))
+    if children: confirmed.append("Children: " + children.group(1))
+    if ages: confirmed.append("Children's ages: " + ", ".join(ages))
+    if dates: confirmed.append("Date(s) mentioned: " + ", ".join(dates))
+    if destinations: confirmed.append("Destination mentioned: " + ", ".join(destinations))
+    if "hotel" in lower: confirmed.append("Accommodation / hotel pickup mentioned")
+    verify = []
+    if any(w in lower for w in ("available", "availability", "book", "reservation")): verify.append("Availability and booking status")
+    if any(w in lower for w in ("pickup", "hotel", "transfer")): verify.append("Pickup availability and pickup point")
+    if "lunch" in lower or "meal" in lower: verify.append("Lunch / meal inclusion")
+    if "duration" in lower or "long" in lower: verify.append("Tour duration and itinerary")
+    if any(w in lower for w in ("price", "cost", "quote")): verify.append("Current approved price / quote")
     missing = []
     if not dates:
         missing.append("Preferred travel date")
@@ -52,6 +66,8 @@ def build_enquiry_brief(item):
         "dates": ", ".join(dates) if dates else "Not stated",
         "destinations": ", ".join(destinations) if destinations else "Not clearly stated",
         "interests": ", ".join(interests) if interests else "Not clearly stated",
+        "confirmed": confirmed,
+        "verify": verify,
         "actions": actions,
         "missing": missing,
         "classification": "Rule-based extraction from the original message. Verify every detail before acting."
