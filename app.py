@@ -469,7 +469,7 @@ def delete_knowledge(kid):
 @login_required
 def customers():
     with db() as c:
-        people = c.execute("SELECT email, MAX(name) AS name, COUNT(*) AS enquiries, MAX(created_at) AS last_seen, MAX(id) AS latest_id, SUM(CASE WHEN status NOT IN ('sent','approved','closed') THEN 1 ELSE 0 END) AS open_items FROM enquiries GROUP BY lower(email) ORDER BY last_seen DESC").fetchall()
+        people = c.execute("SELECT email, MAX(name) AS name, COUNT(*) AS enquiries, MAX(created_at) AS last_seen, MAX(id) AS latest_id, SUM(CASE WHEN status NOT IN ('sent','closed') THEN 1 ELSE 0 END) AS open_items FROM enquiries GROUP BY lower(email) ORDER BY last_seen DESC").fetchall()
     return render_template("customers.html", customers=people)
 
 
