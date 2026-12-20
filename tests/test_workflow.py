@@ -9,7 +9,7 @@ class SafeRedirectTests(unittest.TestCase):
         self.assertTrue(is_safe_redirect("/app?status=new"))
 
     def test_rejects_external_or_ambiguous_targets(self):
-        for target in ("https://evil.example", "//evil.example", "dashboard", "/\\\\evil.example"):
+        for target in ("https://evil.example", "//evil.example", "dashboard", "/\\evil.example"):
             with self.subTest(target=target):
                 self.assertFalse(is_safe_redirect(target))
 
