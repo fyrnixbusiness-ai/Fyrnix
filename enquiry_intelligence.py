@@ -1,0 +1,58 @@
+import re
+
+def classify_enquiry(text):
+    t = (text or "").lower()
+    groups = {
+        "Booking / availability": ("availability", "available", "book", "booking", "reservation"),
+        "Tour information": ("tour", "excursion", "trip", "golden circle", "northern lights", "south coast"),
+        "Pickup / transport": ("pickup", "pick-up", "transfer", "transport", "hotel"),
+        "Changes / cancellation": ("cancel", "cancellation", "change", "refund", "reschedule"),
+    }
+    for label, words in groups.items():
+        if any(word in t for word in words):
+            return label
+    return "Other"
+
+
+def build_enquiry_brief(item):
+    message = item["message"] or ""
+    lower = message.lower()
+    guests = re.search(r"\b(\d{1,2})\s+(?:people|persons|guests|travellers|travelers)\b", lower)
+    adults = re.search(r"(\d+)\s+adults?", lower)
+    children = re.search(r"(\d+)\s+children", lower)
+    ages = re.findall(r"(?:aged?|ages?)\s*(\d{1,2})", lower)
+    dates = re.findall(r"\b(?:\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?|\d{1,2}\s+[a-z]+(?:\s+\d{4})?)\b", lower)
+    destinations = [d for d in ("Golden Circle", "Reykjavik", "South Coast", "Northern Lights") if d.lower() in lower]
+    interests = [x for x in ("hotel pickup", "pickup", "lunch", "duration", "price", "availability", "accessibility") if x in lower]
+    actions = []
+    if any(w in lower for w in ("available", "availability", "book", "reservation")):
+        actions.append("Check availability for the requested date(s); do not confirm until verified.")
+    if any(w in lower for w in ("pickup", "hotel", "transfer")):
+        actions.append("Confirm pickup coverage and exact pickup address.")
+    if "lunch" in lower or "meal" in lower:
+        actions.append("Confirm whether lunch is included and any dietary requirements.")
+    if "duration" in lower or "long" in lower:
+        actions.append("Confirm tour duration and itinerary.")
+    if any(w in lower for w in ("price", "cost", "quote")):
+        actions.append("Prepare a quote using current approved pricing only.")
+    if not actions:
+        actions.append("Review the request and identify the next customer-service action.")
+    missing = []
+    if not dates:
+        missing.append("Preferred travel date")
+    if any(w in lower for w in ("pickup", "hotel")) and not re.search(r"\b(address|street|hotel name)\b", lower):
+        missing.append("Exact hotel name / pickup address")
+    if not guests and not adults and not re.search(r"\b(family|couple|group)\b", lower):
+        missing.append("Number of guests")
+    return {
+        "guests": guests.group(1) if guests else (adults.group(1) + " adults" if adults else "Not stated"),
+        "adults": adults.group(1) if adults else "Not stated",
+        "children": children.group(1) if children else "Not stated",
+        "ages": ", ".join(ages) if ages else "Not stated",
+        "dates": ", ".join(dates) if dates else "Not stated",
+        "destinations": ", ".join(destinations) if destinations else "Not clearly stated",
+        "interests": ", ".join(interests) if interests else "Not clearly stated",
+        "actions": actions,
+        "missing": missing,
+        "classification": "Rule-based extraction from the original message. Verify every detail before acting."
+    }
