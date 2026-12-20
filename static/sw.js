@@ -1,5 +1,5 @@
-const CACHE = "fyrnix-guestflow-v3";
-const ASSETS = ["/static/style.css", "/static/manifest.json", "/static/icon.svg"];
+const CACHE = "fyrnix-guestflow-v4";
+const ASSETS = ["/static/style.css?v=4", "/static/manifest.json", "/static/icon.svg"];
 self.addEventListener("install", event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(ASSETS)));
   self.skipWaiting();
