@@ -133,7 +133,8 @@ def dashboard():
         recent_activity = c.execute("SELECT activity.*, enquiries.name AS customer_name FROM activity LEFT JOIN enquiries ON enquiries.id=activity.enquiry_id ORDER BY activity.id DESC LIMIT 6").fetchall()
         categories = [r[0] for r in c.execute("SELECT DISTINCT category FROM enquiries ORDER BY category").fetchall()]
         assignees = [r[0] for r in c.execute("SELECT DISTINCT assigned_to FROM enquiries WHERE assigned_to IS NOT NULL AND assigned_to!='' ORDER BY assigned_to").fetchall()]
-    return render_template("dashboard.html", counts=counts, enquiries=items, total=total, knowledge_count=knowledge_count, recent_activity=recent_activity, filters=filters, categories=categories, assignees=assignees)
+        followups = c.execute("SELECT id,name,subject,follow_up_at,priority FROM enquiries WHERE follow_up_at!='' AND status NOT IN ('sent','closed') ORDER BY follow_up_at LIMIT 8").fetchall()
+    return render_template("dashboard.html", counts=counts, enquiries=items, total=total, knowledge_count=knowledge_count, recent_activity=recent_activity, filters=filters, categories=categories, assignees=assignees, followups=followups)
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
