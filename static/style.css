@@ -109,3 +109,12 @@ select{display:block;width:100%;border:1px solid #d6e3e1;border-radius:10px;padd
 @media(max-width:560px){.filter-grid,.manage-grid,.brief-columns{grid-template-columns:1fr}.filter-search{grid-column:auto}.brief-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.filter-submit{width:100%}}
 
 .followup-row{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:11px 0;border-top:1px solid #edf2f1;color:#385663;text-decoration:none}.followup-row span{display:grid;gap:4px;min-width:0}.followup-row b{font-size:12px}.followup-row small{font-size:10px;color:#82939c;overflow-wrap:anywhere}.followup-row time{font-size:10px;color:#16877d;white-space:nowrap;font-weight:750}
+
+
+/* Event-based workflow states */
+.status.in_progress{background:#e8f1ff;color:#365f9a}
+.status.approved{background:#e9f6ee;color:#26714c}
+.status.closed{background:#edf1f2;color:#64747d}
+.workflow-actions{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0 18px}
+.workflow-actions form{margin:0}
+.workflow-actions button{margin:0}
