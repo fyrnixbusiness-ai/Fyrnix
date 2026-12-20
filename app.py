@@ -166,6 +166,21 @@ def add_task(eid):
     return redirect(url_for("enquiry_detail", eid=eid))
 
 
+@app.post("/enquiry/<int:eid>/tasks-from-brief")
+@login_required
+def tasks_from_brief(eid):
+    with db() as c:
+        item = c.execute("SELECT * FROM enquiries WHERE id=?", (eid,)).fetchone()
+        if not item: abort(404)
+        brief = build_enquiry_brief(item)
+        existing = {r[0] for r in c.execute("SELECT title FROM enquiry_tasks WHERE enquiry_id=?", (eid,)).fetchall()}
+        for title in brief["actions"]:
+            if title not in existing:
+                c.execute("INSERT INTO enquiry_tasks(enquiry_id,title,created_at) VALUES(?,?,?)", (eid, title, now()))
+    log(eid, "brief_tasks_created", "Suggested operational actions added to the task list")
+    return redirect(url_for("enquiry_detail", eid=eid))
+
+
 @app.post("/task/<int:tid>/toggle")
 @login_required
 def toggle_task(tid):
