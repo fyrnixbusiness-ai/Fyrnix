@@ -2,6 +2,7 @@ import os
 import hmac
 import sqlite3
 import smtplib
+import re
 from email.message import EmailMessage
 from functools import wraps
 from datetime import datetime, timezone
@@ -394,7 +395,11 @@ def settings():
       ("AI drafting",bool(os.environ.get("OPENAI_API_KEY")),"Requires an API key and may incur usage charges."),
       ("Outgoing email",all(os.environ.get(k) for k in ("SMTP_HOST","SMTP_USER","SMTP_PASSWORD","FROM_EMAIL")),"SMTP must be configured before replies can be sent."),
       ("Admin login",bool(os.environ.get("ADMIN_EMAIL") and os.environ.get("ADMIN_PASSWORD")),"Configured through private hosting environment variables."),
-      ("Persistent database",bool(os.environ.get("DATABASE_PATH")),"Default SQLite storage may not survive every host restart or redeploy.")
+      ("Persistent database",bool(os.environ.get("DATABASE_PATH")) and not os.environ.get("DATABASE_PATH", "").startswith("/tmp/"),"A configured path alone does not guarantee persistence; a persistent disk or managed database is required."),
+      ("Inbound email",False,"Gmail / Outlook mailbox ingestion is not connected."),
+      ("Team accounts",False,"This build is a single-admin workspace; employee roles and tenant isolation are not implemented."),
+      ("Backups",False,"No automated off-site backup destination is configured."),
+      ("Enquiry Brief",True,"Rule-based extraction is available without an AI API key; verify every extracted detail.")
     ]
     return render_template("settings.html",checks=checks)
 
