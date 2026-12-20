@@ -58,6 +58,8 @@ def init_db():
         );
         """)
         columns = {row[1] for row in c.execute("PRAGMA table_info(enquiries)").fetchall()}
+        # Migrate the former pseudo-status: a saved draft is work in progress, not a workflow state.
+        c.execute("UPDATE enquiries SET status='in_progress' WHERE status='draft'")
         for name, declaration in {
             "priority": "TEXT NOT NULL DEFAULT 'normal'",
             "category": "TEXT NOT NULL DEFAULT 'Other'",
@@ -161,6 +163,7 @@ def dashboard():
         clauses.append("(name LIKE ? OR email LIKE ? OR subject LIKE ? OR message LIKE ?)")
         values.extend(["%" + filters["q"] + "%"] * 4)
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    today = datetime.now(timezone.utc).date().isoformat()
     with db() as c:
         counts = {st: c.execute("SELECT COUNT(*) FROM enquiries WHERE status=?", (st,)).fetchone()[0] for st in ("new", "in_progress", "approved", "sent", "closed")}
         items = c.execute("SELECT * FROM enquiries" + where + " ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END, id DESC LIMIT 100", values).fetchall()
@@ -170,7 +173,8 @@ def dashboard():
         categories = [r[0] for r in c.execute("SELECT DISTINCT category FROM enquiries ORDER BY category").fetchall()]
         assignees = [r[0] for r in c.execute("SELECT DISTINCT assigned_to FROM enquiries WHERE assigned_to IS NOT NULL AND assigned_to!='' ORDER BY assigned_to").fetchall()]
         followups = c.execute("SELECT id,name,subject,follow_up_at,priority FROM enquiries WHERE follow_up_at!='' AND status NOT IN ('sent','closed') ORDER BY follow_up_at LIMIT 8").fetchall()
-    return render_template("dashboard.html", counts=counts, enquiries=items, total=total, knowledge_count=knowledge_count, recent_activity=recent_activity, filters=filters, categories=categories, assignees=assignees, followups=followups, today=datetime.now(timezone.utc).date().isoformat())
+        due_followups = c.execute("SELECT id,name,subject,follow_up_at,priority FROM enquiries WHERE follow_up_at!='' AND follow_up_at<=? AND status NOT IN ('sent','closed') ORDER BY follow_up_at LIMIT 8", (today,)).fetchall()
+    return render_template("dashboard.html", counts=counts, enquiries=items, total=total, knowledge_count=knowledge_count, recent_activity=recent_activity, filters=filters, categories=categories, assignees=assignees, followups=followups, due_followups=due_followups, today=today)
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
@@ -442,7 +446,7 @@ def delete_knowledge(kid):
 @login_required
 def customers():
     with db() as c:
-        people = c.execute("SELECT email, MAX(name) AS name, COUNT(*) AS enquiries, MAX(created_at) AS last_seen, MAX(id) AS latest_id, SUM(CASE WHEN status NOT IN ('sent','approved') THEN 1 ELSE 0 END) AS open_items FROM enquiries GROUP BY lower(email) ORDER BY last_seen DESC").fetchall()
+        people = c.execute("SELECT email, MAX(name) AS name, COUNT(*) AS enquiries, MAX(created_at) AS last_seen, MAX(id) AS latest_id, SUM(CASE WHEN status NOT IN ('sent','approved','closed') THEN 1 ELSE 0 END) AS open_items FROM enquiries GROUP BY lower(email) ORDER BY last_seen DESC").fetchall()
     return render_template("customers.html", customers=people)
 
 
@@ -506,7 +510,8 @@ def settings():
       ("Inbound email",False,"Gmail / Outlook mailbox ingestion is not connected."),
       ("Team accounts",False,"This build is a single-admin workspace; employee roles and tenant isolation are not implemented."),
       ("Backups",False,"No automated off-site backup destination is configured."),
-      ("Enquiry Brief",True,"Rule-based extraction is available without an AI API key; verify every extracted detail.")
+      ("Enquiry Brief",True,"Rule-based extraction is available without an AI API key; verify every extracted detail."),
+      ("Dashboard follow-up alerts",True,"Due and overdue follow-ups appear in the dashboard; external email or push notifications are not configured.")
     ]
     return render_template("settings.html",checks=checks)
 
