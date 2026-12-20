@@ -19,6 +19,20 @@ class WorkflowTransitionTests(unittest.TestCase):
             apply_status_action("in_progress", "approve", False)
         self.assertEqual(apply_status_action("in_progress", "approve", True), "approved")
 
+    def test_approval_requires_in_progress(self):
+        with self.assertRaises(ValueError):
+            apply_status_action("new", "approve", True)
+        with self.assertRaises(ValueError):
+            apply_status_action("sent", "approve", True)
+
+    def test_editing_an_approved_draft_revokes_approval(self):
+        self.assertEqual(apply_status_action("approved", "edit_draft"), "in_progress")
+        self.assertEqual(apply_status_action("in_progress", "edit_draft"), "in_progress")
+        with self.assertRaises(ValueError):
+            apply_status_action("sent", "edit_draft")
+        with self.assertRaises(ValueError):
+            apply_status_action("closed", "edit_draft")
+
     def test_sending_requires_approval(self):
         with self.assertRaises(ValueError):
             apply_status_action("in_progress", "send")
