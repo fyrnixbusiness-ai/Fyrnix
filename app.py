@@ -153,6 +153,57 @@ def logout():
     session.clear()
     return redirect(url_for("login"))
 
+@app.post("/enquiry/<int:eid>/task")
+@login_required
+def add_task(eid):
+    title = request.form.get("title", "").strip()[:240]
+    if title:
+        with db() as c:
+            if not c.execute("SELECT 1 FROM enquiries WHERE id=?", (eid,)).fetchone(): abort(404)
+            c.execute("INSERT INTO enquiry_tasks(enquiry_id,title,created_at) VALUES(?,?,?)", (eid, title, now()))
+        log(eid, "task_added", title)
+    return redirect(url_for("enquiry_detail", eid=eid))
+
+
+@app.post("/task/<int:tid>/toggle")
+@login_required
+def toggle_task(tid):
+    with db() as c:
+        task = c.execute("SELECT * FROM enquiry_tasks WHERE id=?", (tid,)).fetchone()
+        if not task: abort(404)
+        c.execute("UPDATE enquiry_tasks SET done=? WHERE id=?", (0 if task["done"] else 1, tid))
+    log(task["enquiry_id"], "task_updated", task["title"])
+    return redirect(url_for("enquiry_detail", eid=task["enquiry_id"]))
+
+
+@app.post("/enquiry/<int:eid>/note")
+@login_required
+def add_internal_note(eid):
+    note = request.form.get("note", "").strip()[:3000]
+    with db() as c:
+        if not c.execute("SELECT 1 FROM enquiries WHERE id=?", (eid,)).fetchone(): abort(404)
+        if note:
+            c.execute("INSERT INTO internal_notes(enquiry_id,note,created_at) VALUES(?,?,?)", (eid, note, now()))
+    log(eid, "internal_note_added", "Internal team note")
+    return redirect(url_for("enquiry_detail", eid=eid))
+
+
+@app.post("/enquiry/<int:eid>/manage")
+@login_required
+def manage_enquiry(eid):
+    status = request.form.get("status", "new")
+    priority = request.form.get("priority", "normal")
+    assigned = request.form.get("assigned_to", "").strip()[:120]
+    follow_up = request.form.get("follow_up_at", "").strip()[:10]
+    if status not in ("new", "draft", "approved", "sent", "closed"): abort(400)
+    if priority not in ("low", "normal", "high", "urgent"): abort(400)
+    with db() as c:
+        cur = c.execute("UPDATE enquiries SET status=?,priority=?,assigned_to=?,follow_up_at=? WHERE id=?", (status, priority, assigned, follow_up, eid))
+    if not cur.rowcount: abort(404)
+    log(eid, "details_updated", "Workflow and ownership updated")
+    return redirect(url_for("enquiry_detail", eid=eid))
+
+
 @app.route("/enquiry/new", methods=["GET", "POST"])
 def public_enquiry():
     if request.method == "POST":
@@ -162,8 +213,13 @@ def public_enquiry():
             flash("Please complete all fields.", "error")
             return render_template("public_form.html")
         with db() as c:
-            cur = c.execute("INSERT INTO enquiries(name,email,subject,message,created_at) VALUES(?,?,?,?,?)",
-                            (name, email, subject, message, now()))
+            category = classify_enquiry(subject + " " + message)
+            priority = "high" if re.search(r"\\b(urgent|asap|today|tomorrow|soon)\\b", message, re.I) else "normal"
+            destination = next((d for d in ("Golden Circle", "Reykjavik", "South Coast", "Northern Lights") if d.lower() in message.lower()), "")
+            travel_date = next(iter(re.findall(r"\\b(?:\\d{1,2}[./-]\\d{1,2}(?:[./-]\\d{2,4})?|\\d{1,2}\\s+[A-Za-z]+(?:\\s+\\d{4})?)\\b", message)), "")
+            has_missing = 0 if travel_date else 1
+            cur = c.execute("INSERT INTO enquiries(name,email,subject,message,created_at,category,priority,destination,travel_date,has_missing_info) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                            (name, email, subject, message, now(), category, priority, destination, travel_date, has_missing))
             eid = cur.lastrowid
         log(eid, "received", "Submitted through the enquiry form")
         return render_template("submitted.html")
