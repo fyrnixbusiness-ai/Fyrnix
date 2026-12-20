@@ -72,9 +72,45 @@ def init_db():
         if c.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0] == 0:
             c.execute("INSERT INTO knowledge(title,content,updated_at) VALUES(?,?,?)",
                       ("Company information", "Add verified company information here before generating replies.", now()))
+        default_templates = [
+            ("General enquiry", "", "Thank you for contacting us. We have received your enquiry and will get back to you as soon as possible."),
+            ("Availability request", "", "Thank you for your interest. We will check the requested dates and confirm availability once it has been verified."),
+            ("Price quotation", "", "Thank you for your enquiry. We will prepare a quotation based on the confirmed details and get back to you."),
+            ("Missing information", "", "Thank you for your message. Could you please provide a little more information so we can assist you accurately?"),
+            ("Booking confirmation", "", "Thank you for booking with us. Confirmed booking reference: [verified reference]. Confirmed date and details: [verified booking details]. Use only after the booking has been verified."),
+            ("Follow-up", "", "We are following up on your enquiry. Please let us know if you would still like assistance or if your plans have changed."),
+            ("Booking changes", "", "Thank you for letting us know about the requested change. We will check whether it can be accommodated and confirm once verified."),
+            ("Cancellation", "", "Thank you for contacting us about your cancellation request. We will review the booking details and applicable cancellation terms before confirming the outcome.")
+        ]
+        for title, subject, body in default_templates:
+            exists = c.execute("SELECT 1 FROM reply_templates WHERE lower(title)=lower(?)", (title,)).fetchone()
+            if not exists:
+                c.execute("INSERT INTO reply_templates(title,subject,body,created_at) VALUES(?,?,?,?)",
+                          (title, subject, body, now()))
 
 def now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def apply_status_action(current, action, has_draft=False):
+    """Return the next workflow status for a real operational action."""
+    if action == "start_work":
+        return "in_progress" if current == "new" else current
+    if action == "save_draft":
+        return current
+    if action == "approve":
+        if not has_draft:
+            raise ValueError("A reply draft is required before approval.")
+        if current in ("sent", "closed"):
+            raise ValueError("This enquiry can no longer be approved.")
+        return "approved"
+    if action == "send":
+        if current != "approved":
+            raise ValueError("The reply must be approved before it can be sent.")
+        return "sent"
+    if action == "close":
+        return "closed"
+    raise ValueError("Unsupported workflow action.")
 
 def log(enquiry_id, action, details=""):
     with db() as c:
@@ -126,7 +162,7 @@ def dashboard():
         values.extend(["%" + filters["q"] + "%"] * 4)
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     with db() as c:
-        counts = {st: c.execute("SELECT COUNT(*) FROM enquiries WHERE status=?", (st,)).fetchone()[0] for st in ("new", "draft", "approved", "sent")}
+        counts = {st: c.execute("SELECT COUNT(*) FROM enquiries WHERE status=?", (st,)).fetchone()[0] for st in ("new", "in_progress", "approved", "sent", "closed")}
         items = c.execute("SELECT * FROM enquiries" + where + " ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END, id DESC LIMIT 100", values).fetchall()
         total = c.execute("SELECT COUNT(*) FROM enquiries").fetchone()[0]
         knowledge_count = c.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0]
@@ -209,16 +245,45 @@ def add_internal_note(eid):
 @app.post("/enquiry/<int:eid>/manage")
 @login_required
 def manage_enquiry(eid):
-    status = request.form.get("status", "new")
     priority = request.form.get("priority", "normal")
     assigned = request.form.get("assigned_to", "").strip()[:120]
     follow_up = request.form.get("follow_up_at", "").strip()[:10]
-    if status not in ("new", "draft", "approved", "sent", "closed"): abort(400)
     if priority not in ("low", "normal", "high", "urgent"): abort(400)
+    if follow_up and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", follow_up): abort(400)
     with db() as c:
-        cur = c.execute("UPDATE enquiries SET status=?,priority=?,assigned_to=?,follow_up_at=? WHERE id=?", (status, priority, assigned, follow_up, eid))
+        cur = c.execute("UPDATE enquiries SET priority=?,assigned_to=?,follow_up_at=? WHERE id=?", (priority, assigned, follow_up, eid))
     if not cur.rowcount: abort(404)
-    log(eid, "details_updated", "Workflow and ownership updated")
+    log(eid, "details_updated", "Priority, assignment and follow-up updated")
+    return redirect(url_for("enquiry_detail", eid=eid))
+
+
+@app.post("/enquiry/<int:eid>/approve")
+@login_required
+def approve_enquiry(eid):
+    with db() as c:
+        item = c.execute("SELECT * FROM enquiries WHERE id=?", (eid,)).fetchone()
+        if not item: abort(404)
+        try:
+            next_status = apply_status_action(item["status"], "approve", bool(item["draft"]))
+        except ValueError as exc:
+            flash(str(exc), "error")
+            return redirect(url_for("enquiry_detail", eid=eid))
+        c.execute("UPDATE enquiries SET status=? WHERE id=?", (next_status, eid))
+    log(eid, "approved", "Reply explicitly approved by a team member")
+    flash("Reply approved. It has not been sent.", "success")
+    return redirect(url_for("enquiry_detail", eid=eid))
+
+
+@app.post("/enquiry/<int:eid>/close")
+@login_required
+def close_enquiry(eid):
+    with db() as c:
+        item = c.execute("SELECT status FROM enquiries WHERE id=?", (eid,)).fetchone()
+        if not item: abort(404)
+        next_status = apply_status_action(item["status"], "close")
+        c.execute("UPDATE enquiries SET status=? WHERE id=?", (next_status, eid))
+    log(eid, "closed", "Enquiry closed by a team member")
+    flash("Enquiry closed.", "success")
     return redirect(url_for("enquiry_detail", eid=eid))
 
 
@@ -251,11 +316,17 @@ def public_enquiry():
 def enquiry_detail(eid):
     with db() as c:
         item = c.execute("SELECT * FROM enquiries WHERE id=?", (eid,)).fetchone()
+        if not item: abort(404)
+        if item["status"] == "new":
+            next_status = apply_status_action(item["status"], "start_work")
+            c.execute("UPDATE enquiries SET status=? WHERE id=?", (next_status, eid))
+            c.execute("INSERT INTO activity(enquiry_id,action,details,created_at) VALUES(?,?,?,?)",
+                      (eid, "work_started", "Enquiry opened by a team member", now()))
+            item = c.execute("SELECT * FROM enquiries WHERE id=?", (eid,)).fetchone()
         activities = c.execute("SELECT * FROM activity WHERE enquiry_id=? ORDER BY id DESC", (eid,)).fetchall()
         templates = c.execute("SELECT * FROM reply_templates ORDER BY title").fetchall()
         tasks = c.execute("SELECT * FROM enquiry_tasks WHERE enquiry_id=? ORDER BY done,id", (eid,)).fetchall()
         notes = c.execute("SELECT * FROM internal_notes WHERE enquiry_id=? ORDER BY id DESC", (eid,)).fetchall()
-    if not item: abort(404)
     brief = build_enquiry_brief(item)
     return render_template("detail.html", enquiry=item, activities=activities, templates=templates, tasks=tasks, notes=notes, brief=brief)
 
@@ -291,7 +362,7 @@ Return only the proposed email reply."""
         )
         draft = response.output_text.strip()
         with db() as c:
-            c.execute("UPDATE enquiries SET draft=?,status='draft' WHERE id=?", (draft, eid))
+            c.execute("UPDATE enquiries SET draft=? WHERE id=?", (draft, eid))
         log(eid, "draft_created", "AI generated a draft; human review required")
         flash("Draft created. Review it before sending.", "success")
     except Exception as exc:
@@ -304,7 +375,7 @@ Return only the proposed email reply."""
 def save_draft(eid):
     draft = request.form.get("draft", "").strip()
     with db() as c:
-        cur = c.execute("UPDATE enquiries SET draft=?,status='draft' WHERE id=?", (draft, eid))
+        cur = c.execute("UPDATE enquiries SET draft=? WHERE id=?", (draft, eid))
     if not cur.rowcount: abort(404)
     log(eid, "draft_edited", "Draft edited by a team member")
     flash("Draft saved.", "success")
@@ -317,6 +388,9 @@ def send_reply(eid):
         item = c.execute("SELECT * FROM enquiries WHERE id=?", (eid,)).fetchone()
     if not item: abort(404)
     required = ["SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "FROM_EMAIL"]
+    if item["status"] != "approved":
+        flash("Approve the reply before sending it. Saving a draft does not approve it.", "error")
+        return redirect(url_for("enquiry_detail", eid=eid))
     if not item["draft"] or any(not os.environ.get(k) for k in required):
         flash("A draft and complete SMTP settings are required before sending.", "error")
         return redirect(url_for("enquiry_detail", eid=eid))
@@ -333,7 +407,7 @@ def send_reply(eid):
             server.login(os.environ["SMTP_USER"], os.environ["SMTP_PASSWORD"])
             server.send_message(msg)
         with db() as c:
-            c.execute("UPDATE enquiries SET status='sent' WHERE id=?", (eid,))
+            c.execute("UPDATE enquiries SET status=? WHERE id=?", (apply_status_action(item["status"], "send"), eid))
         log(eid, "sent", "Reply sent by SMTP after human action")
         flash("Reply sent.", "success")
     except Exception:
@@ -413,7 +487,7 @@ def delete_reply_template(tid):
 def analytics():
     with db() as c:
         total=c.execute("SELECT COUNT(*) FROM enquiries").fetchone()[0]
-        counts={st:c.execute("SELECT COUNT(*) FROM enquiries WHERE status=?",(st,)).fetchone()[0] for st in ("new","draft","approved","sent")}
+        counts={st:c.execute("SELECT COUNT(*) FROM enquiries WHERE status=?",(st,)).fetchone()[0] for st in ("new","in_progress","approved","sent","closed")}
         daily=c.execute("SELECT substr(created_at,1,10) AS day, COUNT(*) AS total FROM enquiries GROUP BY day ORDER BY day DESC LIMIT 7").fetchall()
         knowledge_count=c.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0]
         customer_count=c.execute("SELECT COUNT(DISTINCT lower(email)) FROM enquiries").fetchone()[0]
