@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from flask import Flask, render_template, request, redirect, url_for, session, flash, abort
 from flask_wtf.csrf import CSRFProtect
 from openai import OpenAI
-from enquiry_intelligence import build_enquiry_brief, classify_enquiry
+from enquiry_intelligence import build_enquiry_brief, classify_enquiry, detect_language
 
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(BASE_DIR, "instance", "guestflow.db"))
@@ -64,7 +64,8 @@ def init_db():
             "destination": "TEXT NOT NULL DEFAULT ''",
             "travel_date": "TEXT NOT NULL DEFAULT ''",
             "follow_up_at": "TEXT NOT NULL DEFAULT ''",
-            "has_missing_info": "INTEGER NOT NULL DEFAULT 1"
+            "has_missing_info": "INTEGER NOT NULL DEFAULT 1",
+            "language": "TEXT NOT NULL DEFAULT 'English / unknown (estimated)'"
         }.items():
             if name not in columns:
                 c.execute(f"ALTER TABLE enquiries ADD COLUMN {name} {declaration}")
@@ -230,11 +231,12 @@ def public_enquiry():
             return render_template("public_form.html")
         with db() as c:
             category = classify_enquiry(subject + " " + message)
+            language = detect_language(message)
             priority = "high" if re.search(r"\b(urgent|asap|today|tomorrow|soon)\b", message, re.I) else "normal"
             destination = next((d for d in ("Golden Circle", "Reykjavik", "South Coast", "Northern Lights") if d.lower() in message.lower()), "")
             travel_date = next(iter(re.findall(r"\b(?:\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?|\d{1,2}\s+[A-Za-z]+(?:\s+\d{4})?)\b", message)), "")
-            cur = c.execute("INSERT INTO enquiries(name,email,subject,message,created_at,category,priority,destination,travel_date,has_missing_info) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                            (name, email, subject, message, now(), category, priority, destination, travel_date, 1))
+            cur = c.execute("INSERT INTO enquiries(name,email,subject,message,created_at,category,priority,destination,travel_date,has_missing_info,language) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                            (name, email, subject, message, now(), category, priority, destination, travel_date, 1, language))
             eid = cur.lastrowid
             saved_item = c.execute("SELECT * FROM enquiries WHERE id=?", (eid,)).fetchone()
             brief = build_enquiry_brief(saved_item)
@@ -367,6 +369,17 @@ def customers():
     with db() as c:
         people = c.execute("SELECT email, MAX(name) AS name, COUNT(*) AS enquiries, MAX(created_at) AS last_seen, MAX(id) AS latest_id, SUM(CASE WHEN status NOT IN ('sent','approved') THEN 1 ELSE 0 END) AS open_items FROM enquiries GROUP BY lower(email) ORDER BY last_seen DESC").fetchall()
     return render_template("customers.html", customers=people)
+
+
+@app.get("/customer/<path:email>")
+@login_required
+def customer_detail(email):
+    with db() as c:
+        enquiries = c.execute("SELECT * FROM enquiries WHERE lower(email)=lower(?) ORDER BY id DESC", (email,)).fetchall()
+        activities = c.execute("SELECT activity.*, enquiries.name AS customer_name, enquiries.subject AS enquiry_subject FROM activity JOIN enquiries ON enquiries.id=activity.enquiry_id WHERE lower(enquiries.email)=lower(?) ORDER BY activity.id DESC", (email,)).fetchall()
+    if not enquiries: abort(404)
+    return render_template("customer_detail.html", customer=enquiries[0], enquiries=enquiries, activities=activities)
+
 
 @app.route("/templates", methods=["GET", "POST"])
 @login_required
