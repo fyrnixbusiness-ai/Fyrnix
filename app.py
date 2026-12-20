@@ -215,9 +215,9 @@ def public_enquiry():
             return render_template("public_form.html")
         with db() as c:
             category = classify_enquiry(subject + " " + message)
-            priority = "high" if re.search(r"\\b(urgent|asap|today|tomorrow|soon)\\b", message, re.I) else "normal"
+            priority = "high" if re.search(r"\b(urgent|asap|today|tomorrow|soon)\b", message, re.I) else "normal"
             destination = next((d for d in ("Golden Circle", "Reykjavik", "South Coast", "Northern Lights") if d.lower() in message.lower()), "")
-            travel_date = next(iter(re.findall(r"\\b(?:\\d{1,2}[./-]\\d{1,2}(?:[./-]\\d{2,4})?|\\d{1,2}\\s+[A-Za-z]+(?:\\s+\\d{4})?)\\b", message)), "")
+            travel_date = next(iter(re.findall(r"\b(?:\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?|\d{1,2}\s+[A-Za-z]+(?:\s+\d{4})?)\b", message)), "")
             has_missing = 0 if travel_date else 1
             cur = c.execute("INSERT INTO enquiries(name,email,subject,message,created_at,category,priority,destination,travel_date,has_missing_info) VALUES(?,?,?,?,?,?,?,?,?,?)",
                             (name, email, subject, message, now(), category, priority, destination, travel_date, has_missing))
@@ -396,6 +396,10 @@ def settings():
       ("Outgoing email",all(os.environ.get(k) for k in ("SMTP_HOST","SMTP_USER","SMTP_PASSWORD","FROM_EMAIL")),"SMTP must be configured before replies can be sent."),
       ("Admin login",bool(os.environ.get("ADMIN_EMAIL") and os.environ.get("ADMIN_PASSWORD")),"Configured through private hosting environment variables."),
       ("Persistent database",bool(os.environ.get("DATABASE_PATH")) and not os.environ.get("DATABASE_PATH", "").startswith("/tmp/"),"A configured path alone does not guarantee persistence; a persistent disk or managed database is required."),
+      ("Inbound email",False,"Gmail / Outlook mailbox ingestion is not connected."),
+      ("Team accounts",False,"This build is a single-admin workspace; employee roles and tenant isolation are not implemented."),
+      ("Backups",False,"No automated off-site backup destination is configured."),
+      ("Enquiry Brief",True,"Rule-based extraction is available without an AI API key; verify every extracted detail."),
       ("Inbound email",False,"Gmail / Outlook mailbox ingestion is not connected."),
       ("Team accounts",False,"This build is a single-admin workspace; employee roles and tenant isolation are not implemented."),
       ("Backups",False,"No automated off-site backup destination is configured."),
