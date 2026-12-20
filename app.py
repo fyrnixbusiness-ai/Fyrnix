@@ -102,14 +102,36 @@ def product_preview():
 @app.get("/app")
 @login_required
 def dashboard():
+    filters = {k: request.args.get(k, "").strip() for k in ("status", "priority", "category", "from", "to", "destination", "assigned", "missing", "q")}
+    clauses, values = [], []
+    for key, column in (("status", "status"), ("priority", "priority"), ("category", "category"), ("assigned", "assigned_to")):
+        if filters[key]:
+            clauses.append(column + "=?")
+            values.append(filters[key])
+    if filters["from"]:
+        clauses.append("substr(created_at,1,10)>=?")
+        values.append(filters["from"])
+    if filters["to"]:
+        clauses.append("substr(created_at,1,10)<=?")
+        values.append(filters["to"])
+    if filters["destination"]:
+        clauses.append("destination LIKE ?")
+        values.append("%" + filters["destination"] + "%")
+    if filters["missing"] == "yes": clauses.append("has_missing_info=1")
+    if filters["missing"] == "no": clauses.append("has_missing_info=0")
+    if filters["q"]:
+        clauses.append("(name LIKE ? OR email LIKE ? OR subject LIKE ? OR message LIKE ?)")
+        values.extend(["%" + filters["q"] + "%"] * 4)
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     with db() as c:
-        counts = {s: c.execute("SELECT COUNT(*) FROM enquiries WHERE status=?", (s,)).fetchone()[0]
-                  for s in ("new", "draft", "approved", "sent")}
-        items = c.execute("SELECT * FROM enquiries ORDER BY id DESC LIMIT 8").fetchall()
+        counts = {st: c.execute("SELECT COUNT(*) FROM enquiries WHERE status=?", (st,)).fetchone()[0] for st in ("new", "draft", "approved", "sent")}
+        items = c.execute("SELECT * FROM enquiries" + where + " ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END, id DESC LIMIT 100", values).fetchall()
         total = c.execute("SELECT COUNT(*) FROM enquiries").fetchone()[0]
         knowledge_count = c.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0]
         recent_activity = c.execute("SELECT activity.*, enquiries.name AS customer_name FROM activity LEFT JOIN enquiries ON enquiries.id=activity.enquiry_id ORDER BY activity.id DESC LIMIT 6").fetchall()
-    return render_template("dashboard.html", counts=counts, enquiries=items, total=total, knowledge_count=knowledge_count, recent_activity=recent_activity)
+        categories = [r[0] for r in c.execute("SELECT DISTINCT category FROM enquiries ORDER BY category").fetchall()]
+        assignees = [r[0] for r in c.execute("SELECT DISTINCT assigned_to FROM enquiries WHERE assigned_to IS NOT NULL AND assigned_to!='' ORDER BY assigned_to").fetchall()]
+    return render_template("dashboard.html", counts=counts, enquiries=items, total=total, knowledge_count=knowledge_count, recent_activity=recent_activity, filters=filters, categories=categories, assignees=assignees)
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
@@ -154,8 +176,11 @@ def enquiry_detail(eid):
         item = c.execute("SELECT * FROM enquiries WHERE id=?", (eid,)).fetchone()
         activities = c.execute("SELECT * FROM activity WHERE enquiry_id=? ORDER BY id DESC", (eid,)).fetchall()
         templates = c.execute("SELECT * FROM reply_templates ORDER BY title").fetchall()
+        tasks = c.execute("SELECT * FROM enquiry_tasks WHERE enquiry_id=? ORDER BY done,id", (eid,)).fetchall()
+        notes = c.execute("SELECT * FROM internal_notes WHERE enquiry_id=? ORDER BY id DESC", (eid,)).fetchall()
     if not item: abort(404)
-    return render_template("detail.html", enquiry=item, activities=activities, templates=templates)
+    brief = build_enquiry_brief(item)
+    return render_template("detail.html", enquiry=item, activities=activities, templates=templates, tasks=tasks, notes=notes, brief=brief)
 
 @app.post("/enquiry/<int:eid>/draft")
 @login_required
