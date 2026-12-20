@@ -103,9 +103,13 @@ def apply_status_action(current, action, has_draft=False):
     if action == "approve":
         if not has_draft:
             raise ValueError("A reply draft is required before approval.")
-        if current in ("sent", "closed"):
-            raise ValueError("This enquiry can no longer be approved.")
+        if current != "in_progress":
+            raise ValueError("Only an enquiry in progress can be approved.")
         return "approved"
+    if action == "edit_draft":
+        if current in ("sent", "closed"):
+            raise ValueError("A sent or closed enquiry cannot be edited.")
+        return "in_progress" if current == "approved" else current
     if action == "send":
         if current != "approved":
             raise ValueError("The reply must be approved before it can be sent.")
@@ -366,8 +370,11 @@ Return only the proposed email reply."""
         )
         draft = response.output_text.strip()
         with db() as c:
-            c.execute("UPDATE enquiries SET draft=? WHERE id=?", (draft, eid))
-        log(eid, "draft_created", "AI generated a draft; human review required")
+            current = c.execute("SELECT status FROM enquiries WHERE id=?", (eid,)).fetchone()
+            if not current: abort(404)
+            next_status = apply_status_action(current["status"], "edit_draft")
+            c.execute("UPDATE enquiries SET draft=?,status=? WHERE id=?", (draft, next_status, eid))
+        log(eid, "draft_created", "AI generated a draft; human review required. Any previous approval was reset.")
         flash("Draft created. Review it before sending.", "success")
     except Exception as exc:
         app.logger.exception("Draft generation failed")
@@ -379,9 +386,15 @@ Return only the proposed email reply."""
 def save_draft(eid):
     draft = request.form.get("draft", "").strip()
     with db() as c:
-        cur = c.execute("UPDATE enquiries SET draft=? WHERE id=?", (draft, eid))
-    if not cur.rowcount: abort(404)
-    log(eid, "draft_edited", "Draft edited by a team member")
+        item = c.execute("SELECT status FROM enquiries WHERE id=?", (eid,)).fetchone()
+        if not item: abort(404)
+        try:
+            next_status = apply_status_action(item["status"], "edit_draft")
+        except ValueError as exc:
+            flash(str(exc), "error")
+            return redirect(url_for("enquiry_detail", eid=eid))
+        c.execute("UPDATE enquiries SET draft=?,status=? WHERE id=?", (draft, next_status, eid))
+    log(eid, "draft_edited", "Draft edited by a team member. Any previous approval was reset.")
     flash("Draft saved.", "success")
     return redirect(url_for("enquiry_detail", eid=eid))
 
