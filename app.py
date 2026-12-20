@@ -399,10 +399,6 @@ def settings():
       ("Inbound email",False,"Gmail / Outlook mailbox ingestion is not connected."),
       ("Team accounts",False,"This build is a single-admin workspace; employee roles and tenant isolation are not implemented."),
       ("Backups",False,"No automated off-site backup destination is configured."),
-      ("Enquiry Brief",True,"Rule-based extraction is available without an AI API key; verify every extracted detail."),
-      ("Inbound email",False,"Gmail / Outlook mailbox ingestion is not connected."),
-      ("Team accounts",False,"This build is a single-admin workspace; employee roles and tenant isolation are not implemented."),
-      ("Backups",False,"No automated off-site backup destination is configured."),
       ("Enquiry Brief",True,"Rule-based extraction is available without an AI API key; verify every extracted detail.")
     ]
     return render_template("settings.html",checks=checks)
