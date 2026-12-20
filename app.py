@@ -438,7 +438,13 @@ def settings():
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    try:
+        with db() as c:
+            c.execute("SELECT 1").fetchone()
+        return {"status": "ok", "database": "ok"}
+    except Exception:
+        app.logger.exception("Health check failed")
+        return {"status": "error", "database": "unavailable"}, 503
     
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=False)
