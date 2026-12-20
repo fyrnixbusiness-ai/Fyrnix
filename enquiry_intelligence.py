@@ -18,10 +18,20 @@ def build_enquiry_brief(item):
     message = item["message"] or ""
     lower = message.lower()
     guests = re.search(r"\b(\d{1,2})\s+(?:people|persons|guests|travellers|travelers)\b", lower)
+    if not guests:
+        guests = re.search(r"\bfamily of (\d{1,2})\b", lower)
     adults = re.search(r"(\d+)\s+adults?", lower)
     children = re.search(r"(\d+)\s+children", lower)
     ages = re.findall(r"(?:aged?|ages?)\s*(\d{1,2})", lower)
-    dates = re.findall(r"\b(?:\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?|\d{1,2}\s+[a-z]+(?:\s+\d{4})?)\b", lower)
+    if not ages:
+        age_context = re.search(r"(?:children|kids)[^.!?]{0,50}", lower)
+        if age_context:
+            ages = re.findall(r"\b\d{1,2}\b", age_context.group(0))[:4]
+    date_pair = re.search(r"\b(\d{1,2})\s+(?:or|and)\s+(\d{1,2})\s+([a-z]+)(?:\s+(\d{4}))?\b", lower)
+    if date_pair:
+        dates = [date_pair.group(1) + " or " + date_pair.group(2) + " " + date_pair.group(3) + ((" " + date_pair.group(4)) if date_pair.group(4) else "")]
+    else:
+        dates = re.findall(r"\b(?:\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?|\d{1,2}\s+[a-z]+(?:\s+\d{4})?)\b", lower)
     destinations = [d for d in ("Golden Circle", "Reykjavik", "South Coast", "Northern Lights") if d.lower() in lower]
     interests = [x for x in ("hotel pickup", "pickup", "lunch", "duration", "price", "availability", "accessibility") if x in lower]
     actions = []
