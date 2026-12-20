@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from flask import Flask, render_template, request, redirect, url_for, session, flash, abort
 from flask_wtf.csrf import CSRFProtect
 from openai import OpenAI
+from enquiry_intelligence import build_enquiry_brief, classify_enquiry
 
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(BASE_DIR, "instance", "guestflow.db"))
@@ -46,7 +47,26 @@ def init_db():
           id INTEGER PRIMARY KEY AUTOINCREMENT, enquiry_id INTEGER, action TEXT NOT NULL,
           details TEXT, created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS enquiry_tasks (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, enquiry_id INTEGER NOT NULL,
+          title TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS internal_notes (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, enquiry_id INTEGER NOT NULL,
+          note TEXT NOT NULL, created_at TEXT NOT NULL
+        );
         """)
+        columns = {row[1] for row in c.execute("PRAGMA table_info(enquiries)").fetchall()}
+        for name, declaration in {
+            "priority": "TEXT NOT NULL DEFAULT 'normal'",
+            "category": "TEXT NOT NULL DEFAULT 'Other'",
+            "destination": "TEXT NOT NULL DEFAULT ''",
+            "travel_date": "TEXT NOT NULL DEFAULT ''",
+            "follow_up_at": "TEXT NOT NULL DEFAULT ''",
+            "has_missing_info": "INTEGER NOT NULL DEFAULT 1"
+        }.items():
+            if name not in columns:
+                c.execute(f"ALTER TABLE enquiries ADD COLUMN {name} {declaration}")
         if c.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0] == 0:
             c.execute("INSERT INTO knowledge(title,content,updated_at) VALUES(?,?,?)",
                       ("Company information", "Add verified company information here before generating replies.", now()))
