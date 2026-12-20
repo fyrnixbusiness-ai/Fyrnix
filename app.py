@@ -1,4 +1,5 @@
 import os
+import hmac
 import sqlite3
 import smtplib
 from email.message import EmailMessage
@@ -6,7 +7,6 @@ from functools import wraps
 from datetime import datetime, timezone
 from flask import Flask, render_template, request, redirect, url_for, session, flash, abort
 from flask_wtf.csrf import CSRFProtect
-from werkzeug.security import check_password_hash, generate_password_hash
 from openai import OpenAI
 
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
@@ -20,6 +20,8 @@ app.config.update(
     MAX_CONTENT_LENGTH=1_000_000,
 )
 csrf = CSRFProtect(app)
+if os.environ.get("RENDER") and not os.environ.get("SECRET_KEY"):
+    raise RuntimeError("Set a strong SECRET_KEY in the hosting environment.")
 
 def db():
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
@@ -82,9 +84,9 @@ def login():
     if request.method == "POST":
         email = os.environ.get("ADMIN_EMAIL", "")
         password = os.environ.get("ADMIN_PASSWORD", "")
-        if email and password and request.form.get("email", "").lower() == email.lower() and check_password_hash(
-            generate_password_hash(password), request.form.get("password", "")
-        ):
+        submitted_email = request.form.get("email", "").strip().lower()
+        submitted_password = request.form.get("password", "")
+        if email and password and hmac.compare_digest(submitted_email, email.strip().lower()) and hmac.compare_digest(submitted_password, password):
             session.clear()
             session["logged_in"] = True
             return redirect(request.args.get("next") or url_for("dashboard"))
