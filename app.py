@@ -233,10 +233,12 @@ def public_enquiry():
             priority = "high" if re.search(r"\b(urgent|asap|today|tomorrow|soon)\b", message, re.I) else "normal"
             destination = next((d for d in ("Golden Circle", "Reykjavik", "South Coast", "Northern Lights") if d.lower() in message.lower()), "")
             travel_date = next(iter(re.findall(r"\b(?:\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?|\d{1,2}\s+[A-Za-z]+(?:\s+\d{4})?)\b", message)), "")
-            has_missing = 0 if travel_date else 1
             cur = c.execute("INSERT INTO enquiries(name,email,subject,message,created_at,category,priority,destination,travel_date,has_missing_info) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                            (name, email, subject, message, now(), category, priority, destination, travel_date, has_missing))
+                            (name, email, subject, message, now(), category, priority, destination, travel_date, 1))
             eid = cur.lastrowid
+            saved_item = c.execute("SELECT * FROM enquiries WHERE id=?", (eid,)).fetchone()
+            brief = build_enquiry_brief(saved_item)
+            c.execute("UPDATE enquiries SET has_missing_info=? WHERE id=?", (1 if brief["missing"] else 0, eid))
         log(eid, "received", "Submitted through the enquiry form")
         return render_template("submitted.html")
     return render_template("public_form.html")
