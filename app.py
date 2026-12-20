@@ -72,6 +72,10 @@ def ensure_db():
     init_db()
 
 @app.get("/")
+def product_home():
+    return render_template("product.html")
+
+@app.get("/app")
 @login_required
 def dashboard():
     with db() as c:
@@ -125,8 +129,9 @@ def enquiry_detail(eid):
     with db() as c:
         item = c.execute("SELECT * FROM enquiries WHERE id=?", (eid,)).fetchone()
         activities = c.execute("SELECT * FROM activity WHERE enquiry_id=? ORDER BY id DESC", (eid,)).fetchall()
+        templates = c.execute("SELECT * FROM reply_templates ORDER BY title").fetchall()
     if not item: abort(404)
-    return render_template("detail.html", enquiry=item, activities=activities)
+    return render_template("detail.html", enquiry=item, activities=activities, templates=templates)
 
 @app.post("/enquiry/<int:eid>/draft")
 @login_required
@@ -237,7 +242,7 @@ def delete_knowledge(kid):
 @login_required
 def customers():
     with db() as c:
-        people = c.execute("SELECT email, MAX(name) AS name, COUNT(*) AS enquiries, MAX(created_at) AS last_seen, SUM(CASE WHEN status NOT IN ('sent','approved') THEN 1 ELSE 0 END) AS open_items FROM enquiries GROUP BY lower(email) ORDER BY last_seen DESC").fetchall()
+        people = c.execute("SELECT email, MAX(name) AS name, COUNT(*) AS enquiries, MAX(created_at) AS last_seen, MAX(id) AS latest_id, SUM(CASE WHEN status NOT IN ('sent','approved') THEN 1 ELSE 0 END) AS open_items FROM enquiries GROUP BY lower(email) ORDER BY last_seen DESC").fetchall()
     return render_template("customers.html", customers=people)
 
 @app.route("/templates", methods=["GET", "POST"])
