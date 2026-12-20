@@ -1,6 +1,17 @@
 import unittest
 
-from app import apply_status_action
+from app import apply_status_action, is_safe_redirect
+
+
+class SafeRedirectTests(unittest.TestCase):
+    def test_allows_internal_paths(self):
+        self.assertTrue(is_safe_redirect("/app"))
+        self.assertTrue(is_safe_redirect("/app?status=new"))
+
+    def test_rejects_external_or_ambiguous_targets(self):
+        for target in ("https://evil.example", "//evil.example", "dashboard", "/\\\\evil.example"):
+            with self.subTest(target=target):
+                self.assertFalse(is_safe_redirect(target))
 
 
 class WorkflowTransitionTests(unittest.TestCase):
