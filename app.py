@@ -1,0 +1,234 @@
+import os
+import sqlite3
+import smtplib
+from email.message import EmailMessage
+from functools import wraps
+from datetime import datetime, timezone
+from flask import Flask, render_template, request, redirect, url_for, session, flash, abort
+from flask_wtf.csrf import CSRFProtect
+from werkzeug.security import check_password_hash, generate_password_hash
+from openai import OpenAI
+
+BASE_DIR = os.path.abspath(os.path.dirname(__file__))
+DB_PATH = os.environ.get("DATABASE_PATH", os.path.join(BASE_DIR, "instance", "guestflow.db"))
+app = Flask(__name__)
+app.config.update(
+    SECRET_KEY=os.environ.get("SECRET_KEY", "development-only-change-me"),
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=os.environ.get("COOKIE_SECURE", "true").lower() == "true",
+    MAX_CONTENT_LENGTH=1_000_000,
+)
+csrf = CSRFProtect(app)
+
+def db():
+    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+def init_db():
+    with db() as c:
+        c.executescript("""
+        CREATE TABLE IF NOT EXISTS enquiries (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT NOT NULL,
+          subject TEXT NOT NULL, message TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'new',
+          draft TEXT, created_at TEXT NOT NULL, assigned_to TEXT
+        );
+        CREATE TABLE IF NOT EXISTS knowledge (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, content TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS activity (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, enquiry_id INTEGER, action TEXT NOT NULL,
+          details TEXT, created_at TEXT NOT NULL
+        );
+        """)
+        if c.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0] == 0:
+            c.execute("INSERT INTO knowledge(title,content,updated_at) VALUES(?,?,?)",
+                      ("Company information", "Add verified company information here before generating replies.", now()))
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+def log(enquiry_id, action, details=""):
+    with db() as c:
+        c.execute("INSERT INTO activity(enquiry_id,action,details,created_at) VALUES(?,?,?,?)",
+                  (enquiry_id, action, details, now()))
+
+def login_required(fn):
+    @wraps(fn)
+    def wrapped(*args, **kwargs):
+        if not session.get("logged_in"):
+            return redirect(url_for("login", next=request.path))
+        return fn(*args, **kwargs)
+    return wrapped
+
+@app.before_request
+def ensure_db():
+    init_db()
+
+@app.get("/")
+@login_required
+def dashboard():
+    with db() as c:
+        counts = {s: c.execute("SELECT COUNT(*) FROM enquiries WHERE status=?", (s,)).fetchone()[0]
+                  for s in ("new", "draft", "approved", "sent")}
+        items = c.execute("SELECT * FROM enquiries ORDER BY id DESC LIMIT 50").fetchall()
+    return render_template("dashboard.html", counts=counts, enquiries=items)
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        email = os.environ.get("ADMIN_EMAIL", "")
+        password = os.environ.get("ADMIN_PASSWORD", "")
+        if email and password and request.form.get("email", "").lower() == email.lower() and check_password_hash(
+            generate_password_hash(password), request.form.get("password", "")
+        ):
+            session.clear()
+            session["logged_in"] = True
+            return redirect(request.args.get("next") or url_for("dashboard"))
+        flash("Invalid email or password.", "error")
+    return render_template("login.html")
+
+@app.post("/logout")
+@login_required
+def logout():
+    session.clear()
+    return redirect(url_for("login"))
+
+@app.route("/enquiry/new", methods=["GET", "POST"])
+def public_enquiry():
+    if request.method == "POST":
+        name, email = request.form.get("name", "").strip(), request.form.get("email", "").strip()
+        subject, message = request.form.get("subject", "").strip(), request.form.get("message", "").strip()
+        if not all((name, email, subject, message)) or len(message) > 10000:
+            flash("Please complete all fields.", "error")
+            return render_template("public_form.html")
+        with db() as c:
+            cur = c.execute("INSERT INTO enquiries(name,email,subject,message,created_at) VALUES(?,?,?,?,?)",
+                            (name, email, subject, message, now()))
+            eid = cur.lastrowid
+        log(eid, "received", "Submitted through the enquiry form")
+        return render_template("submitted.html")
+    return render_template("public_form.html")
+
+@app.get("/enquiry/<int:eid>")
+@login_required
+def enquiry_detail(eid):
+    with db() as c:
+        item = c.execute("SELECT * FROM enquiries WHERE id=?", (eid,)).fetchone()
+        activities = c.execute("SELECT * FROM activity WHERE enquiry_id=? ORDER BY id DESC", (eid,)).fetchall()
+    if not item: abort(404)
+    return render_template("detail.html", enquiry=item, activities=activities)
+
+@app.post("/enquiry/<int:eid>/draft")
+@login_required
+def generate_draft(eid):
+    with db() as c:
+        item = c.execute("SELECT * FROM enquiries WHERE id=?", (eid,)).fetchone()
+        facts = c.execute("SELECT title,content FROM knowledge ORDER BY id").fetchall()
+    if not item: abort(404)
+    if not os.environ.get("OPENAI_API_KEY"):
+        flash("AI is not configured. Add OPENAI_API_KEY in your hosting environment.", "error")
+        return redirect(url_for("enquiry_detail", eid=eid))
+    context = "\n\n".join(f"{x['title']}: {x['content']}" for x in facts)
+    try:
+        client = OpenAI(api_key=os.environ["OPENAI_API_KEY"])
+        response = client.responses.create(
+            model=os.environ.get("OPENAI_MODEL", "gpt-4.1-mini"),
+            input=f"""You draft customer-service replies for a tourism company.
+Use only the verified company facts below. Never invent availability, prices, booking status,
+policies, opening hours, or promises. If information is missing, ask a concise follow-up question.
+Write a warm, professional reply in English.
+
+VERIFIED COMPANY FACTS:
+{context}
+
+CUSTOMER:
+Name: {item['name']}
+Subject: {item['subject']}
+Message: {item['message']}
+
+Return only the proposed email reply."""
+        )
+        draft = response.output_text.strip()
+        with db() as c:
+            c.execute("UPDATE enquiries SET draft=?,status='draft' WHERE id=?", (draft, eid))
+        log(eid, "draft_created", "AI generated a draft; human review required")
+        flash("Draft created. Review it before sending.", "success")
+    except Exception as exc:
+        app.logger.exception("Draft generation failed")
+        flash("Could not generate a draft. Check the AI configuration.", "error")
+    return redirect(url_for("enquiry_detail", eid=eid))
+
+@app.post("/enquiry/<int:eid>/save")
+@login_required
+def save_draft(eid):
+    draft = request.form.get("draft", "").strip()
+    with db() as c:
+        cur = c.execute("UPDATE enquiries SET draft=?,status='draft' WHERE id=?", (draft, eid))
+    if not cur.rowcount: abort(404)
+    log(eid, "draft_edited", "Draft edited by a team member")
+    flash("Draft saved.", "success")
+    return redirect(url_for("enquiry_detail", eid=eid))
+
+@app.post("/enquiry/<int:eid>/send")
+@login_required
+def send_reply(eid):
+    with db() as c:
+        item = c.execute("SELECT * FROM enquiries WHERE id=?", (eid,)).fetchone()
+    if not item: abort(404)
+    required = ["SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "FROM_EMAIL"]
+    if not item["draft"] or any(not os.environ.get(k) for k in required):
+        flash("A draft and complete SMTP settings are required before sending.", "error")
+        return redirect(url_for("enquiry_detail", eid=eid))
+    try:
+        msg = EmailMessage()
+        msg["Subject"] = "Re: " + item["subject"]
+        msg["From"] = os.environ["FROM_EMAIL"]
+        msg["To"] = item["email"]
+        msg.set_content(item["draft"])
+        port = int(os.environ.get("SMTP_PORT", "587"))
+        with smtplib.SMTP(os.environ["SMTP_HOST"], port, timeout=20) as server:
+            if os.environ.get("SMTP_USE_TLS", "true").lower() == "true":
+                server.starttls()
+            server.login(os.environ["SMTP_USER"], os.environ["SMTP_PASSWORD"])
+            server.send_message(msg)
+        with db() as c:
+            c.execute("UPDATE enquiries SET status='sent' WHERE id=?", (eid,))
+        log(eid, "sent", "Reply sent by SMTP after human action")
+        flash("Reply sent.", "success")
+    except Exception:
+        app.logger.exception("Email send failed")
+        flash("Email could not be sent. Check SMTP settings.", "error")
+    return redirect(url_for("enquiry_detail", eid=eid))
+
+@app.route("/knowledge", methods=["GET", "POST"])
+@login_required
+def knowledge_base():
+    if request.method == "POST":
+        title, content = request.form.get("title", "").strip(), request.form.get("content", "").strip()
+        if title and content:
+            with db() as c:
+                c.execute("INSERT INTO knowledge(title,content,updated_at) VALUES(?,?,?)", (title, content, now()))
+            flash("Knowledge entry added.", "success")
+        return redirect(url_for("knowledge_base"))
+    with db() as c:
+        entries = c.execute("SELECT * FROM knowledge ORDER BY id DESC").fetchall()
+    return render_template("knowledge.html", entries=entries)
+
+@app.post("/knowledge/<int:kid>/delete")
+@login_required
+def delete_knowledge(kid):
+    with db() as c:
+        c.execute("DELETE FROM knowledge WHERE id=?", (kid,))
+    flash("Knowledge entry deleted.", "success")
+    return redirect(url_for("knowledge_base"))
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+    
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=False)
