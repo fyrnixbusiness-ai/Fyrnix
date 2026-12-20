@@ -134,7 +134,7 @@ def dashboard():
         categories = [r[0] for r in c.execute("SELECT DISTINCT category FROM enquiries ORDER BY category").fetchall()]
         assignees = [r[0] for r in c.execute("SELECT DISTINCT assigned_to FROM enquiries WHERE assigned_to IS NOT NULL AND assigned_to!='' ORDER BY assigned_to").fetchall()]
         followups = c.execute("SELECT id,name,subject,follow_up_at,priority FROM enquiries WHERE follow_up_at!='' AND status NOT IN ('sent','closed') ORDER BY follow_up_at LIMIT 8").fetchall()
-    return render_template("dashboard.html", counts=counts, enquiries=items, total=total, knowledge_count=knowledge_count, recent_activity=recent_activity, filters=filters, categories=categories, assignees=assignees, followups=followups)
+    return render_template("dashboard.html", counts=counts, enquiries=items, total=total, knowledge_count=knowledge_count, recent_activity=recent_activity, filters=filters, categories=categories, assignees=assignees, followups=followups, today=datetime.now(timezone.utc).date().isoformat())
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
@@ -417,7 +417,9 @@ def analytics():
         daily=c.execute("SELECT substr(created_at,1,10) AS day, COUNT(*) AS total FROM enquiries GROUP BY day ORDER BY day DESC LIMIT 7").fetchall()
         knowledge_count=c.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0]
         customer_count=c.execute("SELECT COUNT(DISTINCT lower(email)) FROM enquiries").fetchone()[0]
-    return render_template("analytics.html",total=total,counts=counts,daily=list(reversed(daily)),knowledge_count=knowledge_count,customer_count=customer_count)
+        priority_counts={p:c.execute("SELECT COUNT(*) FROM enquiries WHERE priority=?",(p,)).fetchone()[0] for p in ("urgent","high","normal","low")}
+        category_counts=c.execute("SELECT category,COUNT(*) AS total FROM enquiries GROUP BY category ORDER BY total DESC").fetchall()
+    return render_template("analytics.html",total=total,counts=counts,daily=list(reversed(daily)),knowledge_count=knowledge_count,customer_count=customer_count,priority_counts=priority_counts,category_counts=category_counts)
 
 @app.get("/settings")
 @login_required
