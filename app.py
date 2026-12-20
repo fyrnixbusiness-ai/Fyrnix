@@ -75,6 +75,10 @@ def ensure_db():
 def product_home():
     return render_template("product.html")
 
+@app.get("/preview")
+def product_preview():
+    return render_template("preview.html")
+
 @app.get("/app")
 @login_required
 def dashboard():
