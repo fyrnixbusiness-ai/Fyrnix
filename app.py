@@ -77,7 +77,10 @@ def dashboard():
     with db() as c:
         counts = {s: c.execute("SELECT COUNT(*) FROM enquiries WHERE status=?", (s,)).fetchone()[0]
                   for s in ("new", "draft", "approved", "sent")}
-        items = c.execute("SELECT * FROM enquiries ORDER BY id DESC LIMIT 8").fetchall()\n        total = c.execute("SELECT COUNT(*) FROM enquiries").fetchone()[0]\n        knowledge_count = c.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0]\n        recent_activity = c.execute("SELECT activity.*, enquiries.name AS customer_name FROM activity LEFT JOIN enquiries ON enquiries.id=activity.enquiry_id ORDER BY activity.id DESC LIMIT 6").fetchall()
+        items = c.execute("SELECT * FROM enquiries ORDER BY id DESC LIMIT 8").fetchall()
+        total = c.execute("SELECT COUNT(*) FROM enquiries").fetchone()[0]
+        knowledge_count = c.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0]
+        recent_activity = c.execute("SELECT activity.*, enquiries.name AS customer_name FROM activity LEFT JOIN enquiries ON enquiries.id=activity.enquiry_id ORDER BY activity.id DESC LIMIT 6").fetchall()
     return render_template("dashboard.html", counts=counts, enquiries=items, total=total, knowledge_count=knowledge_count, recent_activity=recent_activity)
 
 @app.route("/login", methods=["GET", "POST"])
