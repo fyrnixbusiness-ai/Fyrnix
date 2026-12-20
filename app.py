@@ -126,7 +126,7 @@ def log(enquiry_id, action, details=""):
 
 def is_safe_redirect(target):
     """Allow only same-origin absolute paths for post-login redirects."""
-    if not target or not target.startswith("/") or target.startswith("//") or "\\\\" in target:
+    if not target or not target.startswith("/") or target.startswith("//") or "\\" in target:
         return False
     parsed = urlsplit(target)
     return not parsed.scheme and not parsed.netloc
