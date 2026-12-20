@@ -6,6 +6,7 @@ import re
 from email.message import EmailMessage
 from functools import wraps
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 from flask import Flask, render_template, request, redirect, url_for, session, flash, abort
 from flask_wtf.csrf import CSRFProtect
 from openai import OpenAI
@@ -123,6 +124,14 @@ def log(enquiry_id, action, details=""):
         c.execute("INSERT INTO activity(enquiry_id,action,details,created_at) VALUES(?,?,?,?)",
                   (enquiry_id, action, details, now()))
 
+def is_safe_redirect(target):
+    """Allow only same-origin absolute paths for post-login redirects."""
+    if not target or not target.startswith("/") or target.startswith("//") or "\\" in target:
+        return False
+    parsed = urlsplit(target)
+    return not parsed.scheme and not parsed.netloc
+
+
 def login_required(fn):
     @wraps(fn)
     def wrapped(*args, **kwargs):
@@ -190,7 +199,8 @@ def login():
         if email and password and hmac.compare_digest(submitted_email, email.strip().lower()) and hmac.compare_digest(submitted_password, password):
             session.clear()
             session["logged_in"] = True
-            return redirect(request.args.get("next") or url_for("dashboard"))
+            next_url = request.args.get("next", "")
+            return redirect(next_url if is_safe_redirect(next_url) else url_for("dashboard"))
         flash("Invalid email or password.", "error")
     return render_template("login.html")
 
@@ -459,7 +469,7 @@ def delete_knowledge(kid):
 @login_required
 def customers():
     with db() as c:
-        people = c.execute("SELECT email, MAX(name) AS name, COUNT(*) AS enquiries, MAX(created_at) AS last_seen, MAX(id) AS latest_id, SUM(CASE WHEN status NOT IN ('sent','approved','closed') THEN 1 ELSE 0 END) AS open_items FROM enquiries GROUP BY lower(email) ORDER BY last_seen DESC").fetchall()
+        people = c.execute("SELECT email, MAX(name) AS name, COUNT(*) AS enquiries, MAX(created_at) AS last_seen, MAX(id) AS latest_id, SUM(CASE WHEN status NOT IN ('sent','closed') THEN 1 ELSE 0 END) AS open_items FROM enquiries GROUP BY lower(email) ORDER BY last_seen DESC").fetchall()
     return render_template("customers.html", customers=people)
 
 
