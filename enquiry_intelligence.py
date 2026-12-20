@@ -1,5 +1,23 @@
 import re
 
+def detect_language(text):
+    t = (text or "").lower()
+    signals = {
+        "Czech (estimated)": (" dobrý den", "děkuji", "prosím", "rezervace", "ubytování"),
+        "Icelandic (estimated)": (" halló", "takk", "góðan dag", "ferð", "bókun"),
+        "Spanish (estimated)": (" hola", "gracias", "por favor", "reserva", "disponibilidad"),
+        "French (estimated)": (" bonjour", "merci", "s'il vous plaît", "réservation", "disponibilité"),
+        "German (estimated)": (" guten tag", "danke", "bitte", "buchung", "verfügbarkeit"),
+    }
+    padded = " " + t
+    for language, words in signals.items():
+        if any(word in padded for word in words):
+            return language
+    if any(ch in t for ch in ("þ", "ð", "æ")):
+        return "Icelandic (estimated)"
+    return "English / unknown (estimated)"
+
+
 def classify_enquiry(text):
     t = (text or "").lower()
     groups = {
@@ -77,5 +95,6 @@ def build_enquiry_brief(item):
         "verify": verify,
         "actions": actions,
         "missing": missing,
+        "language": detect_language(message),
         "classification": "Rule-based extraction from the original message. Verify every detail before acting."
     }
