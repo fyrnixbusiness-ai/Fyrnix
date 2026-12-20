@@ -22,11 +22,8 @@ def build_enquiry_brief(item):
         guests = re.search(r"\bfamily of (\d{1,2})\b", lower)
     adults = re.search(r"(\d+)\s+adults?", lower)
     children = re.search(r"(\d+)\s+children", lower)
-    ages = re.findall(r"(?:aged?|ages?)\s*(\d{1,2})", lower)
-    if not ages:
-        age_context = re.search(r"(?:children|kids)[^.!?]{0,50}", lower)
-        if age_context:
-            ages = re.findall(r"\b\d{1,2}\b", age_context.group(0))[:4]
+    age_match = re.search(r"(?:aged?|ages?)\s*(\d{1,2}(?:\s*(?:and|,|&)\s*\d{1,2})*)", lower)
+    ages = re.findall(r"\d{1,2}", age_match.group(1)) if age_match else []
     date_pair = re.search(r"\b(\d{1,2})\s+(?:or|and)\s+(\d{1,2})\s+([a-z]+)(?:\s+(\d{4}))?\b", lower)
     if date_pair:
         dates = [date_pair.group(1) + " or " + date_pair.group(2) + " " + date_pair.group(3) + ((" " + date_pair.group(4)) if date_pair.group(4) else "")]
