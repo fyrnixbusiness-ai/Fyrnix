@@ -68,6 +68,7 @@ Assignments must reference a user in the same company (composite constraint on c
 - Added route-level regression coverage for workspace authentication boundaries, public enquiry access, safe post-login redirects, and the real enquiry lifecycle (start work, save draft, explicit approval, approval revocation after edits, blocked premature sending, and explicit closure).
 - Added a GitHub Actions workflow to run the unittest suite on pushes to main/feature branches and on pull requests.
 - Added support for a Werkzeug password hash in `ADMIN_PASSWORD_HASH`; it takes precedence over the legacy plaintext `ADMIN_PASSWORD` setting. Existing deployments remain compatible during migration.
+- Added baseline browser security response headers (content-type sniffing protection, clickjacking protection, referrer policy, restricted device permissions, frame-ancestor policy, and HSTS on HTTPS) with regression tests.
 - These tests characterize the existing single-admin boundary only. They do not prove tenant isolation, employee roles, PostgreSQL compatibility, or production readiness.
 - GitHub Actions run #17 completed successfully on 21 December 2026: all 28 discovered tests passed, including the new route and password-hash tests. This verifies the current prototype test suite, not multi-tenant or PostgreSQL readiness.
 
@@ -80,6 +81,10 @@ Assignments must reference a user in the same company (composite constraint on c
 - No automated off-site backup/restore workflow.
 - Mail is SMTP-only; no per-company OAuth mailbox or inbound ingestion.
 - AI drafting is disabled until an API key is configured.
+
+## Deferred product backlog
+
+- Add a user-selectable English / Icelandic interface. Implement after the tenant/account foundation is stable, using a centralized translation catalog rather than scattered inline conditionals. Store each user's language preference with their account; use a sensible browser-language default for first visit. Translate navigation, forms, statuses, validation, onboarding, and transactional email templates consistently. Customer-written content and AI-generated replies should retain their intended language and must not be blindly translated.
 
 ## Deployment policy
 
