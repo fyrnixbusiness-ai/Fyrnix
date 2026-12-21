@@ -176,6 +176,48 @@ class RouteSecurityTests(unittest.TestCase):
         self.assertIn(b"B private facts", knowledge.data)
         self.assertNotIn(b"Company information", knowledge.data)
 
+    def test_company_scoping_blocks_cross_workspace_customer_history_tasks_and_mutations(self):
+        enquiry_id = self.create_enquiry()
+        self.login()
+        self.client.post(f"/enquiry/{enquiry_id}/task", data={"title": "Private task"})
+        self.client.post(f"/enquiry/{enquiry_id}/note", data={"note": "Private team note"})
+        with guestflow.db() as conn:
+            task_id = conn.execute(
+                "SELECT id FROM enquiry_tasks WHERE enquiry_id=? AND company_id=?",
+                (enquiry_id, "legacy-company"),
+            ).fetchone()["id"]
+            conn.execute(
+                "INSERT INTO companies(id,name,slug,status,created_at) VALUES(?,?,?,?,?)",
+                ("company-c", "Company C", "company-c", "active", guestflow.now()),
+            )
+            conn.execute(
+                "INSERT INTO users(id,company_id,email,display_name,password_hash,role,active,created_at) VALUES(?,?,?,?,?,?,1,?)",
+                ("user-c", "company-c", "owner-c@example.test", "Company C Owner",
+                 generate_password_hash("company-c-password"), "owner", guestflow.now()),
+            )
+        self.client.post("/logout")
+        login = self.client.post("/login", data={
+            "email": "owner-c@example.test", "password": "company-c-password"
+        })
+        self.assertEqual(login.status_code, 302)
+
+        self.assertEqual(self.client.get("/customers").status_code, 200)
+        self.assertNotIn(b"customer@example.test", self.client.get("/customers").data)
+        self.assertEqual(self.client.get("/customer/customer@example.test").status_code, 404)
+        self.assertEqual(self.client.get(f"/enquiry/{enquiry_id}").status_code, 404)
+        self.assertEqual(self.client.post(f"/enquiry/{enquiry_id}/task", data={"title": "Intrusion"}).status_code, 404)
+        self.assertEqual(self.client.post(f"/enquiry/{enquiry_id}/tasks-from-brief").status_code, 404)
+        self.assertEqual(self.client.post(f"/task/{task_id}/toggle").status_code, 404)
+        self.assertEqual(self.client.post(f"/enquiry/{enquiry_id}/note", data={"note": "Intrusion"}).status_code, 404)
+        self.assertEqual(self.client.post(f"/enquiry/{enquiry_id}/manage", data={
+            "priority": "urgent", "assigned_user_id": "", "follow_up_at": ""
+        }).status_code, 404)
+        self.assertEqual(self.client.post(f"/enquiry/{enquiry_id}/save", data={"draft": "Intrusion"}).status_code, 404)
+        self.assertEqual(self.client.post(f"/enquiry/{enquiry_id}/approve").status_code, 404)
+        self.assertEqual(self.client.post(f"/enquiry/{enquiry_id}/close").status_code, 404)
+        self.assertEqual(self.client.post(f"/enquiry/{enquiry_id}/send").status_code, 404)
+        self.assertEqual(self.client.get("/analytics").status_code, 200)
+
     def test_assignment_rejects_employee_from_another_company(self):
         enquiry_id = self.create_enquiry(status="in_progress")
         self.login()
