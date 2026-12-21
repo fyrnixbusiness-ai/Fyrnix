@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Accept team invitation · FYRNIX GuestFlow{% endblock %}
+{% block content %}
+<div class="page-intro"><p class="eyebrow">TEAM INVITATION</p><h1>Set up your account</h1><p class="muted">You have been invited to join the workspace as {{ invitation.role }}.</p></div>
+<section class="panel"><p><strong>{{ invitation.display_name }}</strong><br>{{ invitation.email }}</p><form method="post" class="form-grid">
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<label>Password<input type="password" name="password" minlength="12" autocomplete="new-password" required></label>
+<label>Confirm password<input type="password" name="confirm_password" minlength="12" autocomplete="new-password" required></label>
+<button type="submit">Activate account</button></form><p class="muted">Use at least 12 characters. This invitation is single-use and expires after 48 hours.</p></section>
+{% endblock %}
