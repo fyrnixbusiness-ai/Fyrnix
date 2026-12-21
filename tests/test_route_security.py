@@ -1,4 +1,5 @@
 import os
+import sqlite3
 import tempfile
 import unittest
 
@@ -195,6 +196,29 @@ class RouteSecurityTests(unittest.TestCase):
         with guestflow.db() as conn:
             row = conn.execute("SELECT assigned_user_id FROM enquiries WHERE id=?", (enquiry_id,)).fetchone()
             self.assertIsNone(row["assigned_user_id"])
+
+    def test_database_rejects_cross_company_child_and_assignment_references(self):
+        enquiry_id = self.create_enquiry(status="in_progress")
+        with guestflow.db() as conn:
+            conn.execute(
+                "INSERT INTO companies(id,name,slug,status,created_at) VALUES(?,?,?,?,?)",
+                ("company-b", "Company B", "company-b", "active", guestflow.now()),
+            )
+            conn.execute(
+                "INSERT INTO users(id,company_id,email,display_name,password_hash,role,active,created_at) VALUES(?,?,?,?,?,?,1,?)",
+                ("user-b", "company-b", "agent-b@example.test", "Other Company Agent",
+                 generate_password_hash("company-b-password"), "agent", guestflow.now()),
+            )
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "INSERT INTO internal_notes(enquiry_id,note,created_at,company_id) VALUES(?,?,?,?)",
+                    (enquiry_id, "cross-company note", guestflow.now(), "company-b"),
+                )
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute(
+                    "INSERT INTO enquiries(name,email,subject,message,status,created_at,company_id,assigned_user_id) VALUES(?,?,?,?,?,?,?,?)",
+                    ("Bad assignment", "bad@example.test", "Bad", "Bad", "new", guestflow.now(), "legacy-company", "user-b"),
+                )
 
     def test_workspace_pages_require_authentication(self):
         protected_gets = (
