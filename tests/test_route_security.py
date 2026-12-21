@@ -249,8 +249,10 @@ class RouteSecurityTests(unittest.TestCase):
         self.assertEqual(self.client.get("/app").status_code, 200)
 
 
-    def test_login_accepts_a_password_hash_and_prefers_it_to_plaintext(self):
-        os.environ["ADMIN_PASSWORD_HASH"] = generate_password_hash("hash-password")
+    def test_login_accepts_a_stored_password_hash(self):
+        password_hash = generate_password_hash("hash-password")
+        with guestflow.db() as conn:
+            conn.execute("UPDATE users SET password_hash=? WHERE email=?", (password_hash, "owner@example.test"))
         response = self.client.post(
             "/login",
             data={"email": "owner@example.test", "password": "hash-password"},
