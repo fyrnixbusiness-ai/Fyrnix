@@ -199,6 +199,33 @@ class RouteSecurityTests(unittest.TestCase):
         )
         self.assertEqual(rejected.status_code, 200)
 
+    def test_login_is_rate_limited_after_ten_failed_attempts(self):
+        for _ in range(10):
+            response = self.client.post(
+                "/login",
+                data={"email": "owner@example.test", "password": "wrong-password"},
+            )
+            self.assertEqual(response.status_code, 200)
+        blocked = self.client.post(
+            "/login",
+            data={"email": "owner@example.test", "password": "test-password"},
+        )
+        self.assertEqual(blocked.status_code, 429)
+        self.assertEqual(self.client.get("/app").status_code, 302)
+
+    def test_successful_login_clears_previous_failed_attempts(self):
+        for _ in range(3):
+            self.client.post(
+                "/login",
+                data={"email": "owner@example.test", "password": "wrong-password"},
+            )
+        self.login()
+        with guestflow.db() as conn:
+            failures = conn.execute(
+                "SELECT COUNT(*) FROM login_attempts WHERE ip_address='127.0.0.1'"
+            ).fetchone()[0]
+        self.assertEqual(failures, 0)
+
     def test_login_rejects_external_redirect_even_with_valid_credentials(self):
         response = self.client.post(
             "/login?next=https%3A%2F%2Fevil.example",
