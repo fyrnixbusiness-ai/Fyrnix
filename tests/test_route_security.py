@@ -37,6 +37,71 @@ class RouteSecurityTests(unittest.TestCase):
             os.environ["ADMIN_PASSWORD_HASH"] = self.original_admin_password_hash
         self.temp_dir.cleanup()
 
+    def test_team_owner_can_create_single_use_employee_invitation(self):
+        self.login()
+        response = self.client.post("/team", data={
+            "email": "agent@example.test", "display_name": "Team Agent", "role": "agent"
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"/invite/", response.data)
+        with guestflow.db() as conn:
+            invite = conn.execute("SELECT * FROM invitations WHERE email=?", ("agent@example.test",)).fetchone()
+            self.assertIsNotNone(invite)
+            self.assertNotIn("agent@example.test", invite["token_hash"])
+            self.assertEqual(invite["role"], "agent")
+            self.assertIsNone(conn.execute("SELECT id FROM users WHERE email=?", ("agent@example.test",)).fetchone())
+
+    def test_invitation_acceptance_creates_hashed_password_and_is_single_use(self):
+        self.login()
+        response = self.client.post("/team", data={
+            "email": "agent@example.test", "display_name": "Team Agent", "role": "agent"
+        })
+        import re
+        match = re.search(rb"/invite/([A-Za-z0-9_-]+)", response.data)
+        self.assertIsNotNone(match)
+        token = match.group(1).decode("ascii")
+        accepted = self.client.post(f"/invite/{token}", data={
+            "password": "a-very-long-test-password", "confirm_password": "a-very-long-test-password"
+        })
+        self.assertEqual(accepted.status_code, 302)
+        with guestflow.db() as conn:
+            user = conn.execute("SELECT * FROM users WHERE email=?", ("agent@example.test",)).fetchone()
+            self.assertEqual(user["role"], "agent")
+            self.assertNotEqual(user["password_hash"], "a-very-long-test-password")
+            self.assertEqual(user["company_id"], "legacy-company")
+        replay = self.client.get(f"/invite/{token}")
+        self.assertEqual(replay.status_code, 404)
+
+    def test_viewer_role_cannot_mutate_workspace(self):
+        self.login()
+        response = self.client.post("/team", data={
+            "email": "viewer@example.test", "display_name": "Read Only", "role": "viewer"
+        })
+        import re
+        token = re.search(rb"/invite/([A-Za-z0-9_-]+)", response.data).group(1).decode("ascii")
+        self.client.post(f"/invite/{token}", data={
+            "password": "a-very-long-test-password", "confirm_password": "a-very-long-test-password"
+        })
+        self.client.post("/logout")
+        login = self.client.post("/login", data={
+            "email": "viewer@example.test", "password": "a-very-long-test-password"
+        })
+        self.assertEqual(login.status_code, 302)
+        self.assertEqual(self.client.get("/app").status_code, 200)
+        self.assertEqual(self.client.post("/knowledge", data={"title": "No", "content": "Write"}).status_code, 403)
+
+    def test_deactivated_user_loses_existing_session(self):
+        self.login()
+        with guestflow.db() as conn:
+            conn.execute("UPDATE users SET active=0 WHERE id=?", (self.client.get_cookie("session").value and self._session_user_id(),))
+        response = self.client.get("/app")
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/login", response.headers["Location"])
+
+    def _session_user_id(self):
+        with self.client.session_transaction() as sess:
+            return sess.get("user_id")
+
     def test_workspace_pages_require_authentication(self):
         protected_gets = (
             "/app",
