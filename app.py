@@ -136,6 +136,13 @@ def init_db():
                      os.environ.get("ADMIN_DISPLAY_NAME", "Workspace owner"),
                      admin_hash or generate_password_hash(admin_password), "owner", now()),
                 )
+        # Tenant ownership columns are backfilled to the original workspace.
+        # All workspace queries below must continue to include the authenticated company ID.
+        for table in ("enquiries", "knowledge", "reply_templates", "activity", "enquiry_tasks", "internal_notes"):
+            table_columns = {row[1] for row in c.execute(f"PRAGMA table_info({table})").fetchall()}
+            if "company_id" not in table_columns:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN company_id TEXT NOT NULL DEFAULT 'legacy-company'")
+            c.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_company_id ON {table}(company_id)")
         columns = {row[1] for row in c.execute("PRAGMA table_info(enquiries)").fetchall()}
         # Migrate the former pseudo-status: a saved draft is work in progress, not a workflow state.
         c.execute("UPDATE enquiries SET status='in_progress' WHERE status='draft'")
@@ -197,10 +204,14 @@ def apply_status_action(current, action, has_draft=False):
         return "closed"
     raise ValueError("Unsupported workflow action.")
 
+def current_company_id():
+    return session.get("company_id", "legacy-company")
+
+
 def log(enquiry_id, action, details=""):
     with db() as c:
-        c.execute("INSERT INTO activity(enquiry_id,action,details,created_at) VALUES(?,?,?,?)",
-                  (enquiry_id, action, details, now()))
+        c.execute("INSERT INTO activity(enquiry_id,action,details,created_at,company_id) VALUES(?,?,?,?,?)",
+                  (enquiry_id, action, details, now(), current_company_id()))
 
 def is_safe_redirect(target):
     """Allow only same-origin absolute paths for post-login redirects."""
@@ -261,7 +272,7 @@ def product_preview():
 @login_required
 def dashboard():
     filters = {k: request.args.get(k, "").strip() for k in ("status", "priority", "category", "from", "to", "destination", "assigned", "missing", "q")}
-    clauses, values = [], []
+    clauses, values = ["company_id=?"], [current_company_id()]
     for key, column in (("status", "status"), ("priority", "priority"), ("category", "category"), ("assigned", "assigned_to")):
         if filters[key]:
             clauses.append(column + "=?")
@@ -283,15 +294,15 @@ def dashboard():
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     today = datetime.now(timezone.utc).date().isoformat()
     with db() as c:
-        counts = {st: c.execute("SELECT COUNT(*) FROM enquiries WHERE status=?", (st,)).fetchone()[0] for st in ("new", "in_progress", "approved", "sent", "closed")}
+        counts = {st: c.execute("SELECT COUNT(*) FROM enquiries WHERE company_id=? AND status=?", (current_company_id(), st)).fetchone()[0] for st in ("new", "in_progress", "approved", "sent", "closed")}
         items = c.execute("SELECT * FROM enquiries" + where + " ORDER BY CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END, id DESC LIMIT 100", values).fetchall()
-        total = c.execute("SELECT COUNT(*) FROM enquiries").fetchone()[0]
-        knowledge_count = c.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0]
-        recent_activity = c.execute("SELECT activity.*, enquiries.name AS customer_name FROM activity LEFT JOIN enquiries ON enquiries.id=activity.enquiry_id ORDER BY activity.id DESC LIMIT 6").fetchall()
-        categories = [r[0] for r in c.execute("SELECT DISTINCT category FROM enquiries ORDER BY category").fetchall()]
-        assignees = [r[0] for r in c.execute("SELECT DISTINCT assigned_to FROM enquiries WHERE assigned_to IS NOT NULL AND assigned_to!='' ORDER BY assigned_to").fetchall()]
-        followups = c.execute("SELECT id,name,subject,follow_up_at,priority FROM enquiries WHERE follow_up_at!='' AND status NOT IN ('sent','closed') ORDER BY follow_up_at LIMIT 8").fetchall()
-        due_followups = c.execute("SELECT id,name,subject,follow_up_at,priority FROM enquiries WHERE follow_up_at!='' AND follow_up_at<=? AND status NOT IN ('sent','closed') ORDER BY follow_up_at LIMIT 8", (today,)).fetchall()
+        total = c.execute("SELECT COUNT(*) FROM enquiries WHERE company_id=?", (current_company_id(),)).fetchone()[0]
+        knowledge_count = c.execute("SELECT COUNT(*) FROM knowledge WHERE company_id=?", (current_company_id(),)).fetchone()[0]
+        recent_activity = c.execute("SELECT activity.*, enquiries.name AS customer_name FROM activity LEFT JOIN enquiries ON enquiries.id=activity.enquiry_id AND enquiries.company_id=? WHERE activity.company_id=? ORDER BY activity.id DESC LIMIT 6", (current_company_id(), current_company_id())).fetchall()
+        categories = [r[0] for r in c.execute("SELECT DISTINCT category FROM enquiries WHERE company_id=? ORDER BY category", (current_company_id(),)).fetchall()]
+        assignees = [r[0] for r in c.execute("SELECT DISTINCT assigned_to FROM enquiries WHERE company_id=? AND assigned_to IS NOT NULL AND assigned_to!='' ORDER BY assigned_to", (current_company_id(),)).fetchall()]
+        followups = c.execute("SELECT id,name,subject,follow_up_at,priority FROM enquiries WHERE company_id=? AND follow_up_at!='' AND status NOT IN ('sent','closed') ORDER BY follow_up_at LIMIT 8", (current_company_id(),)).fetchall()
+        due_followups = c.execute("SELECT id,name,subject,follow_up_at,priority FROM enquiries WHERE company_id=? AND follow_up_at!='' AND follow_up_at<=? AND status NOT IN ('sent','closed') ORDER BY follow_up_at LIMIT 8", (current_company_id(), today)).fetchall()
     return render_template("dashboard.html", counts=counts, enquiries=items, total=total, knowledge_count=knowledge_count, recent_activity=recent_activity, filters=filters, categories=categories, assignees=assignees, followups=followups, due_followups=due_followups, today=today)
 
 @app.route("/login", methods=["GET", "POST"])
@@ -352,8 +363,8 @@ def add_task(eid):
     title = request.form.get("title", "").strip()[:240]
     if title:
         with db() as c:
-            if not c.execute("SELECT 1 FROM enquiries WHERE id=?", (eid,)).fetchone(): abort(404)
-            c.execute("INSERT INTO enquiry_tasks(enquiry_id,title,created_at) VALUES(?,?,?)", (eid, title, now()))
+            if not c.execute("SELECT 1 FROM enquiries WHERE id=? AND company_id=?", (eid, current_company_id())).fetchone(): abort(404)
+            c.execute("INSERT INTO enquiry_tasks(enquiry_id,title,created_at,company_id) VALUES(?,?,?,?)", (eid, title, now(), current_company_id()))
         log(eid, "task_added", title)
     return redirect(url_for("enquiry_detail", eid=eid))
 
@@ -362,10 +373,10 @@ def add_task(eid):
 @login_required
 def tasks_from_brief(eid):
     with db() as c:
-        item = c.execute("SELECT * FROM enquiries WHERE id=?", (eid,)).fetchone()
+        item = c.execute("SELECT * FROM enquiries WHERE id=? AND company_id=?", (eid, current_company_id())).fetchone()
         if not item: abort(404)
         brief = build_enquiry_brief(item)
-        existing = {r[0] for r in c.execute("SELECT title FROM enquiry_tasks WHERE enquiry_id=?", (eid,)).fetchall()}
+        existing = {r[0] for r in c.execute("SELECT title FROM enquiry_tasks WHERE enquiry_id=? AND company_id=?", (eid, current_company_id())).fetchall()}
         for title in brief["actions"]:
             if title not in existing:
                 c.execute("INSERT INTO enquiry_tasks(enquiry_id,title,created_at) VALUES(?,?,?)", (eid, title, now()))
@@ -377,9 +388,9 @@ def tasks_from_brief(eid):
 @login_required
 def toggle_task(tid):
     with db() as c:
-        task = c.execute("SELECT * FROM enquiry_tasks WHERE id=?", (tid,)).fetchone()
+        task = c.execute("SELECT * FROM enquiry_tasks WHERE id=? AND company_id=?", (tid, current_company_id())).fetchone()
         if not task: abort(404)
-        c.execute("UPDATE enquiry_tasks SET done=? WHERE id=?", (0 if task["done"] else 1, tid))
+        c.execute("UPDATE enquiry_tasks SET done=? WHERE id=? AND company_id=?", (0 if task["done"] else 1, tid, current_company_id()))
     log(task["enquiry_id"], "task_updated", task["title"])
     return redirect(url_for("enquiry_detail", eid=task["enquiry_id"]))
 
@@ -391,7 +402,7 @@ def add_internal_note(eid):
     with db() as c:
         if not c.execute("SELECT 1 FROM enquiries WHERE id=?", (eid,)).fetchone(): abort(404)
         if note:
-            c.execute("INSERT INTO internal_notes(enquiry_id,note,created_at) VALUES(?,?,?)", (eid, note, now()))
+            c.execute("INSERT INTO internal_notes(enquiry_id,note,created_at,company_id) VALUES(?,?,?,?)", (eid, note, now(), current_company_id()))
     log(eid, "internal_note_added", "Internal team note")
     return redirect(url_for("enquiry_detail", eid=eid))
 
@@ -405,7 +416,7 @@ def manage_enquiry(eid):
     if priority not in ("low", "normal", "high", "urgent"): abort(400)
     if follow_up and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", follow_up): abort(400)
     with db() as c:
-        cur = c.execute("UPDATE enquiries SET priority=?,assigned_to=?,follow_up_at=? WHERE id=?", (priority, assigned, follow_up, eid))
+        cur = c.execute("UPDATE enquiries SET priority=?,assigned_to=?,follow_up_at=? WHERE id=? AND company_id=?", (priority, assigned, follow_up, eid, current_company_id()))
     if not cur.rowcount: abort(404)
     log(eid, "details_updated", "Priority, assignment and follow-up updated")
     return redirect(url_for("enquiry_detail", eid=eid))
@@ -415,14 +426,14 @@ def manage_enquiry(eid):
 @login_required
 def approve_enquiry(eid):
     with db() as c:
-        item = c.execute("SELECT * FROM enquiries WHERE id=?", (eid,)).fetchone()
+        item = c.execute("SELECT * FROM enquiries WHERE id=? AND company_id=?", (eid, current_company_id())).fetchone()
         if not item: abort(404)
         try:
             next_status = apply_status_action(item["status"], "approve", bool(item["draft"]))
         except ValueError as exc:
             flash(str(exc), "error")
             return redirect(url_for("enquiry_detail", eid=eid))
-        c.execute("UPDATE enquiries SET status=? WHERE id=?", (next_status, eid))
+        c.execute("UPDATE enquiries SET status=? WHERE id=? AND company_id=?", (next_status, eid, current_company_id()))
     log(eid, "approved", "Reply explicitly approved by a team member")
     flash("Reply approved. It has not been sent.", "success")
     return redirect(url_for("enquiry_detail", eid=eid))
@@ -432,7 +443,7 @@ def approve_enquiry(eid):
 @login_required
 def close_enquiry(eid):
     with db() as c:
-        item = c.execute("SELECT status FROM enquiries WHERE id=?", (eid,)).fetchone()
+        item = c.execute("SELECT status FROM enquiries WHERE id=? AND company_id=?", (eid, current_company_id())).fetchone()
         if not item: abort(404)
         next_status = apply_status_action(item["status"], "close")
         c.execute("UPDATE enquiries SET status=? WHERE id=?", (next_status, eid))
@@ -458,9 +469,9 @@ def public_enquiry():
             cur = c.execute("INSERT INTO enquiries(name,email,subject,message,created_at,category,priority,destination,travel_date,has_missing_info,language) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                             (name, email, subject, message, now(), category, priority, destination, travel_date, 1, language))
             eid = cur.lastrowid
-            saved_item = c.execute("SELECT * FROM enquiries WHERE id=?", (eid,)).fetchone()
+            saved_item = c.execute("SELECT * FROM enquiries WHERE id=? AND company_id=?", (eid, current_company_id())).fetchone()
             brief = build_enquiry_brief(saved_item)
-            c.execute("UPDATE enquiries SET has_missing_info=? WHERE id=?", (1 if brief["missing"] else 0, eid))
+            c.execute("UPDATE enquiries SET has_missing_info=? WHERE id=? AND company_id=?", (1 if brief["missing"] else 0, eid, current_company_id()))
         log(eid, "received", "Submitted through the enquiry form")
         return render_template("submitted.html")
     return render_template("public_form.html")
@@ -477,10 +488,10 @@ def enquiry_detail(eid):
             c.execute("INSERT INTO activity(enquiry_id,action,details,created_at) VALUES(?,?,?,?)",
                       (eid, "work_started", "Enquiry opened by a team member", now()))
             item = c.execute("SELECT * FROM enquiries WHERE id=?", (eid,)).fetchone()
-        activities = c.execute("SELECT * FROM activity WHERE enquiry_id=? ORDER BY id DESC", (eid,)).fetchall()
-        templates = c.execute("SELECT * FROM reply_templates ORDER BY title").fetchall()
-        tasks = c.execute("SELECT * FROM enquiry_tasks WHERE enquiry_id=? ORDER BY done,id", (eid,)).fetchall()
-        notes = c.execute("SELECT * FROM internal_notes WHERE enquiry_id=? ORDER BY id DESC", (eid,)).fetchall()
+        activities = c.execute("SELECT * FROM activity WHERE enquiry_id=? AND company_id=? ORDER BY id DESC", (eid, current_company_id())).fetchall()
+        templates = c.execute("SELECT * FROM reply_templates WHERE company_id=? ORDER BY title", (current_company_id(),)).fetchall()
+        tasks = c.execute("SELECT * FROM enquiry_tasks WHERE enquiry_id=? AND company_id=? ORDER BY done,id", (eid, current_company_id())).fetchall()
+        notes = c.execute("SELECT * FROM internal_notes WHERE enquiry_id=? AND company_id=? ORDER BY id DESC", (eid, current_company_id())).fetchall()
     brief = build_enquiry_brief(item)
     return render_template("detail.html", enquiry=item, activities=activities, templates=templates, tasks=tasks, notes=notes, brief=brief)
 
@@ -489,7 +500,7 @@ def enquiry_detail(eid):
 def generate_draft(eid):
     with db() as c:
         item = c.execute("SELECT * FROM enquiries WHERE id=?", (eid,)).fetchone()
-        facts = c.execute("SELECT title,content FROM knowledge ORDER BY id").fetchall()
+        facts = c.execute("SELECT title,content FROM knowledge WHERE company_id=? ORDER BY id", (current_company_id(),)).fetchall()
     if not item: abort(404)
     if not os.environ.get("OPENAI_API_KEY"):
         flash("AI is not configured. Add OPENAI_API_KEY in your hosting environment.", "error")
@@ -516,7 +527,7 @@ Return only the proposed email reply."""
         )
         draft = response.output_text.strip()
         with db() as c:
-            current = c.execute("SELECT status FROM enquiries WHERE id=?", (eid,)).fetchone()
+            current = c.execute("SELECT status FROM enquiries WHERE id=? AND company_id=?", (eid, current_company_id())).fetchone()
             if not current: abort(404)
             next_status = apply_status_action(current["status"], "edit_draft")
             c.execute("UPDATE enquiries SET draft=?,status=? WHERE id=?", (draft, next_status, eid))
@@ -585,18 +596,18 @@ def knowledge_base():
         title, content = request.form.get("title", "").strip(), request.form.get("content", "").strip()
         if title and content:
             with db() as c:
-                c.execute("INSERT INTO knowledge(title,content,updated_at) VALUES(?,?,?)", (title, content, now()))
+                c.execute("INSERT INTO knowledge(title,content,updated_at,company_id) VALUES(?,?,?,?)", (title, content, now(), current_company_id()))
             flash("Knowledge entry added.", "success")
         return redirect(url_for("knowledge_base"))
     with db() as c:
-        entries = c.execute("SELECT * FROM knowledge ORDER BY id DESC").fetchall()
+        entries = c.execute("SELECT * FROM knowledge WHERE company_id=? ORDER BY id DESC", (current_company_id(),)).fetchall()
     return render_template("knowledge.html", entries=entries)
 
 @app.post("/knowledge/<int:kid>/delete")
 @login_required
 def delete_knowledge(kid):
     with db() as c:
-        c.execute("DELETE FROM knowledge WHERE id=?", (kid,))
+        c.execute("DELETE FROM knowledge WHERE id=? AND company_id=?", (kid, current_company_id()))
     flash("Knowledge entry deleted.", "success")
     return redirect(url_for("knowledge_base"))
 
@@ -605,7 +616,7 @@ def delete_knowledge(kid):
 @login_required
 def customers():
     with db() as c:
-        people = c.execute("SELECT email, MAX(name) AS name, COUNT(*) AS enquiries, MAX(created_at) AS last_seen, MAX(id) AS latest_id, SUM(CASE WHEN status NOT IN ('sent','closed') THEN 1 ELSE 0 END) AS open_items FROM enquiries GROUP BY lower(email) ORDER BY last_seen DESC").fetchall()
+        people = c.execute("SELECT email, MAX(name) AS name, COUNT(*) AS enquiries, MAX(created_at) AS last_seen, MAX(id) AS latest_id, SUM(CASE WHEN status NOT IN ('sent','closed') THEN 1 ELSE 0 END) AS open_items FROM enquiries WHERE company_id=? GROUP BY lower(email) ORDER BY last_seen DESC", (current_company_id(),)).fetchall()
     return render_template("customers.html", customers=people)
 
 
@@ -613,8 +624,8 @@ def customers():
 @login_required
 def customer_detail(email):
     with db() as c:
-        enquiries = c.execute("SELECT * FROM enquiries WHERE lower(email)=lower(?) ORDER BY id DESC", (email,)).fetchall()
-        activities = c.execute("SELECT activity.*, enquiries.name AS customer_name, enquiries.subject AS enquiry_subject FROM activity JOIN enquiries ON enquiries.id=activity.enquiry_id WHERE lower(enquiries.email)=lower(?) ORDER BY activity.id DESC", (email,)).fetchall()
+        enquiries = c.execute("SELECT * FROM enquiries WHERE lower(email)=lower(?) AND company_id=? ORDER BY id DESC", (email, current_company_id())).fetchall()
+        activities = c.execute("SELECT activity.*, enquiries.name AS customer_name, enquiries.subject AS enquiry_subject FROM activity JOIN enquiries ON enquiries.id=activity.enquiry_id AND enquiries.company_id=activity.company_id WHERE lower(enquiries.email)=lower(?) AND activity.company_id=? ORDER BY activity.id DESC", (email, current_company_id())).fetchall()
     if not enquiries: abort(404)
     return render_template("customer_detail.html", customer=enquiries[0], enquiries=enquiries, activities=activities)
 
@@ -628,20 +639,20 @@ def reply_templates():
         body=request.form.get("body","").strip()
         if title and body:
             with db() as c:
-                c.execute("INSERT INTO reply_templates(title,subject,body,created_at) VALUES(?,?,?,?)",(title[:120],subject[:200],body[:5000],now()))
+                c.execute("INSERT INTO reply_templates(title,subject,body,created_at,company_id) VALUES(?,?,?,?,?)",(title[:120],subject[:200],body[:5000],now(),current_company_id()))
             flash("Reply template saved.","success")
         else:
             flash("A template name and reply body are required.","error")
         return redirect(url_for("reply_templates"))
     with db() as c:
-        templates=c.execute("SELECT * FROM reply_templates ORDER BY id DESC").fetchall()
+        templates=c.execute("SELECT * FROM reply_templates WHERE company_id=? ORDER BY id DESC", (current_company_id(),)).fetchall()
     return render_template("templates.html",templates=templates)
 
 @app.post("/templates/<int:tid>/delete")
 @login_required
 def delete_reply_template(tid):
     with db() as c:
-        c.execute("DELETE FROM reply_templates WHERE id=?",(tid,))
+        c.execute("DELETE FROM reply_templates WHERE id=? AND company_id=?",(tid, current_company_id()))
     flash("Reply template deleted.","success")
     return redirect(url_for("reply_templates"))
 
@@ -649,13 +660,13 @@ def delete_reply_template(tid):
 @login_required
 def analytics():
     with db() as c:
-        total=c.execute("SELECT COUNT(*) FROM enquiries").fetchone()[0]
-        counts={st:c.execute("SELECT COUNT(*) FROM enquiries WHERE status=?",(st,)).fetchone()[0] for st in ("new","in_progress","approved","sent","closed")}
-        daily=c.execute("SELECT substr(created_at,1,10) AS day, COUNT(*) AS total FROM enquiries GROUP BY day ORDER BY day DESC LIMIT 7").fetchall()
-        knowledge_count=c.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0]
-        customer_count=c.execute("SELECT COUNT(DISTINCT lower(email)) FROM enquiries").fetchone()[0]
-        priority_counts={p:c.execute("SELECT COUNT(*) FROM enquiries WHERE priority=?",(p,)).fetchone()[0] for p in ("urgent","high","normal","low")}
-        category_counts=c.execute("SELECT category,COUNT(*) AS total FROM enquiries GROUP BY category ORDER BY total DESC").fetchall()
+        total=c.execute("SELECT COUNT(*) FROM enquiries WHERE company_id=?", (current_company_id(),)).fetchone()[0]
+        counts={st:c.execute("SELECT COUNT(*) FROM enquiries WHERE company_id=? AND status=?",(current_company_id(),st)).fetchone()[0] for st in ("new","in_progress","approved","sent","closed")}
+        daily=c.execute("SELECT substr(created_at,1,10) AS day, COUNT(*) AS total FROM enquiries WHERE company_id=? GROUP BY day ORDER BY day DESC LIMIT 7", (current_company_id(),)).fetchall()
+        knowledge_count=c.execute("SELECT COUNT(*) FROM knowledge WHERE company_id=?", (current_company_id(),)).fetchone()[0]
+        customer_count=c.execute("SELECT COUNT(DISTINCT lower(email)) FROM enquiries WHERE company_id=?", (current_company_id(),)).fetchone()[0]
+        priority_counts={p:c.execute("SELECT COUNT(*) FROM enquiries WHERE company_id=? AND priority=?",(current_company_id(),p)).fetchone()[0] for p in ("urgent","high","normal","low")}
+        category_counts=c.execute("SELECT category,COUNT(*) AS total FROM enquiries WHERE company_id=? GROUP BY category ORDER BY total DESC", (current_company_id(),)).fetchall()
     return render_template("analytics.html",total=total,counts=counts,daily=list(reversed(daily)),knowledge_count=knowledge_count,customer_count=customer_count,priority_counts=priority_counts,category_counts=category_counts)
 
 @app.get("/settings")
