@@ -136,6 +136,21 @@ class RouteSecurityTests(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(self.enquiry_status(enquiry_id)[0], "in_progress")
 
+
+    def test_saved_draft_can_be_explicitly_approved(self):
+        enquiry_id = self.create_enquiry(status="in_progress", draft="Ready for review.")
+        self.login()
+        response = self.client.post(f"/enquiry/{enquiry_id}/approve")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.enquiry_status(enquiry_id)[0], "approved")
+
+    def test_close_is_a_separate_explicit_action(self):
+        enquiry_id = self.create_enquiry(status="sent")
+        self.login()
+        response = self.client.post(f"/enquiry/{enquiry_id}/close")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.enquiry_status(enquiry_id)[0], "closed")
+
     def test_public_enquiry_form_remains_public(self):
         self.assertEqual(self.client.get("/enquiry/new").status_code, 200)
 
