@@ -75,7 +75,7 @@ Assignments must reference a user in the same company (composite constraint on c
 - Added a team management page and invitation acceptance flow. Invitations are generated as links for an owner/admin to share; no invitation email is sent yet. Owners and admins can change employee roles and disable/reactivate non-owner accounts; admins cannot grant admin privileges, and a user cannot disable their own account.
 - Important limitation: this is a single legacy workspace with team accounts. It is not yet multi-company SaaS. Customer-data tables and every existing SQL query still need company_id ownership and enforced tenant scoping before a second company can be enabled. Do not onboard unrelated companies.
 - These tests cover the existing workflow, account/role foundation, and a cross-company isolation case on SQLite. They do not prove PostgreSQL compatibility, full relational constraints, account recovery, public tenant onboarding, or production readiness.
-- Latest GitHub Actions verification on 21 December 2026: all 46 discovered unit tests passed on Python 3.12; the separate application smoke/compile workflow also passed. This verifies the current single-workspace account foundation and existing app behavior, not multi-company tenant isolation or PostgreSQL readiness.
+- Latest GitHub Actions verification on 21 December 2026: all 48 discovered unit tests passed on Python 3.12; the separate application smoke/compile workflow also passed. This verifies the current single-workspace account foundation and existing app behavior, not multi-company tenant isolation or PostgreSQL readiness.
 
 ## Current known blockers (verified in the current code)
 
