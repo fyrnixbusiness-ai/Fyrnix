@@ -175,6 +175,27 @@ class RouteSecurityTests(unittest.TestCase):
         self.assertIn(b"B private facts", knowledge.data)
         self.assertNotIn(b"Company information", knowledge.data)
 
+    def test_assignment_rejects_employee_from_another_company(self):
+        enquiry_id = self.create_enquiry(status="in_progress")
+        self.login()
+        with guestflow.db() as conn:
+            conn.execute(
+                "INSERT INTO companies(id,name,slug,status,created_at) VALUES(?,?,?,?,?)",
+                ("company-b", "Company B", "company-b", "active", guestflow.now()),
+            )
+            conn.execute(
+                "INSERT INTO users(id,company_id,email,display_name,password_hash,role,active,created_at) VALUES(?,?,?,?,?,?,1,?)",
+                ("user-b", "company-b", "agent-b@example.test", "Other Company Agent",
+                 generate_password_hash("company-b-password"), "agent", guestflow.now()),
+            )
+        response = self.client.post(f"/enquiry/{enquiry_id}/manage", data={
+            "priority": "normal", "assigned_user_id": "user-b", "follow_up_at": ""
+        })
+        self.assertEqual(response.status_code, 400)
+        with guestflow.db() as conn:
+            row = conn.execute("SELECT assigned_user_id FROM enquiries WHERE id=?", (enquiry_id,)).fetchone()
+            self.assertIsNone(row["assigned_user_id"])
+
     def test_workspace_pages_require_authentication(self):
         protected_gets = (
             "/app",
