@@ -9,8 +9,10 @@ class RouteSecurityTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.original_db_path = guestflow.DB_PATH
+        self.original_admin_email = os.environ.get("ADMIN_EMAIL")
+        self.original_admin_password = os.environ.get("ADMIN_PASSWORD")
         guestflow.DB_PATH = os.path.join(self.temp_dir.name, "guestflow-test.db")
-        guestflow.app.config.update(TESTING=True, WTF_CSRF_ENABLED=False)
+        guestflow.app.config.update(TESTING=True, WTF_CSRF_ENABLED=False, SESSION_COOKIE_SECURE=False)
         self.client = guestflow.app.test_client()
         guestflow.init_db()
         os.environ["ADMIN_EMAIL"] = "owner@example.test"
@@ -18,8 +20,14 @@ class RouteSecurityTests(unittest.TestCase):
 
     def tearDown(self):
         guestflow.DB_PATH = self.original_db_path
-        os.environ.pop("ADMIN_EMAIL", None)
-        os.environ.pop("ADMIN_PASSWORD", None)
+        if self.original_admin_email is None:
+            os.environ.pop("ADMIN_EMAIL", None)
+        else:
+            os.environ["ADMIN_EMAIL"] = self.original_admin_email
+        if self.original_admin_password is None:
+            os.environ.pop("ADMIN_PASSWORD", None)
+        else:
+            os.environ["ADMIN_PASSWORD"] = self.original_admin_password
         self.temp_dir.cleanup()
 
     def test_workspace_pages_require_authentication(self):
@@ -64,7 +72,7 @@ class RouteSecurityTests(unittest.TestCase):
     def test_public_enquiry_form_remains_public(self):
         self.assertEqual(self.client.get("/enquiry/new").status_code, 200)
 
-    def test_login_rotates_session_and_grants_workspace_access(self):
+    def test_login_establishes_session_and_grants_workspace_access(self):
         response = self.client.post(
             "/login?next=%2Fapp",
             data={"email": "owner@example.test", "password": "test-password"},
