@@ -103,6 +103,43 @@ class RouteSecurityTests(unittest.TestCase):
         with self.client.session_transaction() as sess:
             return sess.get("user_id")
 
+    def test_owner_can_disable_and_reactivate_an_employee(self):
+        self.login()
+        response = self.client.post("/team", data={
+            "email": "agent@example.test", "display_name": "Team Agent", "role": "agent"
+        })
+        import re
+        token = re.search(rb"/invite/([A-Za-z0-9_-]+)", response.data).group(1).decode("ascii")
+        self.client.post(f"/invite/{token}", data={
+            "password": "a-very-long-test-password", "confirm_password": "a-very-long-test-password"
+        })
+        with guestflow.db() as conn:
+            agent_id = conn.execute("SELECT id FROM users WHERE email=?", ("agent@example.test",)).fetchone()["id"]
+        disabled = self.client.post(f"/team/{agent_id}/toggle")
+        self.assertEqual(disabled.status_code, 302)
+        with guestflow.db() as conn:
+            self.assertEqual(conn.execute("SELECT active FROM users WHERE id=?", (agent_id,)).fetchone()["active"], 0)
+        self.client.post(f"/team/{agent_id}/toggle")
+        with guestflow.db() as conn:
+            self.assertEqual(conn.execute("SELECT active FROM users WHERE id=?", (agent_id,)).fetchone()["active"], 1)
+
+    def test_admin_cannot_grant_admin_role(self):
+        self.login()
+        invite = self.client.post("/team", data={
+            "email": "admin2@example.test", "display_name": "Admin Two", "role": "admin"
+        })
+        import re
+        token = re.search(rb"/invite/([A-Za-z0-9_-]+)", invite.data).group(1).decode("ascii")
+        self.client.post(f"/invite/{token}", data={
+            "password": "a-very-long-test-password", "confirm_password": "a-very-long-test-password"
+        })
+        with guestflow.db() as conn:
+            admin_id = conn.execute("SELECT id FROM users WHERE email=?", ("admin2@example.test",)).fetchone()["id"]
+        with self.client.session_transaction() as sess:
+            sess["role"] = "admin"
+        denied = self.client.post(f"/team/{admin_id}/role", data={"role": "admin"})
+        self.assertEqual(denied.status_code, 403)
+
     def test_workspace_pages_require_authentication(self):
         protected_gets = (
             "/app",
