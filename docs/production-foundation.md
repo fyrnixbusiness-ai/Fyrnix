@@ -63,6 +63,13 @@ Assignments must reference a user in the same company (composite constraint on c
 - PostgreSQL integration tests pass; backups can be restored to a clean environment.
 - No production release is approved while any tenant-isolation test is failing or skipped.
 
+## Work completed on the foundation branch
+
+- Added route-level regression coverage for authentication boundaries across workspace pages and mutations, plus public enquiry access and safe post-login redirects.
+- Added a GitHub Actions workflow to run the full standard-library unittest suite on pushes to main/feature branches and on pull requests.
+- These tests characterize the existing single-admin boundary only. They do not prove tenant isolation, employee roles, PostgreSQL compatibility, or production readiness.
+- CI execution for the newly added workflow has not yet been observed/verified; do not treat the workflow definition itself as a passing test result.
+
 ## Current known blockers (verified in the current code)
 
 - Single shared ADMIN_EMAIL / ADMIN_PASSWORD login; no user or company model.
