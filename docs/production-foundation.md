@@ -65,7 +65,7 @@ Assignments must reference a user in the same company (composite constraint on c
 
 ## Work completed on the foundation branch
 
-- Added route-level regression coverage for authentication boundaries across workspace pages and mutations, plus public enquiry access and safe post-login redirects.
+- Added route-level regression coverage for workspace authentication boundaries, public enquiry access, safe post-login redirects, and the real enquiry lifecycle (start work, save draft, explicit approval, approval revocation after edits, blocked premature sending, and explicit closure).
 - Added a GitHub Actions workflow to run the full standard-library unittest suite on pushes to main/feature branches and on pull requests.
 - These tests characterize the existing single-admin boundary only. They do not prove tenant isolation, employee roles, PostgreSQL compatibility, or production readiness.
 - CI execution for the newly added workflow has not yet been observed/verified; do not treat the workflow definition itself as a passing test result.
