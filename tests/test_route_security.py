@@ -69,6 +69,73 @@ class RouteSecurityTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 302)
                 self.assertIn("/login", response.headers["Location"])
 
+
+    def create_enquiry(self, status="new", draft=None):
+        with guestflow.db() as conn:
+            cur = conn.execute(
+                "INSERT INTO enquiries(name,email,subject,message,status,draft,created_at) "
+                "VALUES(?,?,?,?,?,?,?)",
+                ("Test Customer", "customer@example.test", "Tour enquiry",
+                 "We would like to book a tour.", status, draft, guestflow.now()),
+            )
+            return cur.lastrowid
+
+    def login(self):
+        response = self.client.post(
+            "/login",
+            data={"email": "owner@example.test", "password": "test-password"},
+        )
+        self.assertEqual(response.status_code, 302)
+
+    def enquiry_status(self, enquiry_id):
+        with guestflow.db() as conn:
+            row = conn.execute(
+                "SELECT status,draft FROM enquiries WHERE id=?", (enquiry_id,)
+            ).fetchone()
+            return row["status"], row["draft"]
+
+    def test_opening_new_enquiry_starts_work(self):
+        enquiry_id = self.create_enquiry()
+        self.login()
+        response = self.client.get(f"/enquiry/{enquiry_id}")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.enquiry_status(enquiry_id)[0], "in_progress")
+
+    def test_saving_draft_does_not_approve_or_send(self):
+        enquiry_id = self.create_enquiry(status="in_progress")
+        self.login()
+        response = self.client.post(
+            f"/enquiry/{enquiry_id}/save", data={"draft": "A proposed reply."}
+        )
+        self.assertEqual(response.status_code, 302)
+        status, draft = self.enquiry_status(enquiry_id)
+        self.assertEqual(status, "in_progress")
+        self.assertEqual(draft, "A proposed reply.")
+
+    def test_approval_requires_a_saved_draft(self):
+        enquiry_id = self.create_enquiry(status="in_progress")
+        self.login()
+        self.client.post(f"/enquiry/{enquiry_id}/approve")
+        self.assertEqual(self.enquiry_status(enquiry_id)[0], "in_progress")
+
+    def test_editing_approved_reply_revokes_approval(self):
+        enquiry_id = self.create_enquiry(status="approved", draft="Previously approved.")
+        self.login()
+        response = self.client.post(
+            f"/enquiry/{enquiry_id}/save", data={"draft": "Changed reply."}
+        )
+        self.assertEqual(response.status_code, 302)
+        status, draft = self.enquiry_status(enquiry_id)
+        self.assertEqual(status, "in_progress")
+        self.assertEqual(draft, "Changed reply.")
+
+    def test_send_is_blocked_until_reply_is_approved(self):
+        enquiry_id = self.create_enquiry(status="in_progress", draft="Draft.")
+        self.login()
+        response = self.client.post(f"/enquiry/{enquiry_id}/send")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.enquiry_status(enquiry_id)[0], "in_progress")
+
     def test_public_enquiry_form_remains_public(self):
         self.assertEqual(self.client.get("/enquiry/new").status_code, 200)
 
