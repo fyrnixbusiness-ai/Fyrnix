@@ -153,7 +153,8 @@ def init_db():
             "travel_date": "TEXT NOT NULL DEFAULT ''",
             "follow_up_at": "TEXT NOT NULL DEFAULT ''",
             "has_missing_info": "INTEGER NOT NULL DEFAULT 1",
-            "language": "TEXT NOT NULL DEFAULT 'English / unknown (estimated)'"
+            "language": "TEXT NOT NULL DEFAULT 'English / unknown (estimated)',
+            "assigned_user_id": "TEXT""
         }.items():
             if name not in columns:
                 c.execute(f"ALTER TABLE enquiries ADD COLUMN {name} {declaration}")
@@ -411,12 +412,24 @@ def add_internal_note(eid):
 @login_required
 def manage_enquiry(eid):
     priority = request.form.get("priority", "normal")
-    assigned = request.form.get("assigned_to", "").strip()[:120]
+    assigned_user_id = request.form.get("assigned_user_id", "").strip()
     follow_up = request.form.get("follow_up_at", "").strip()[:10]
     if priority not in ("low", "normal", "high", "urgent"): abort(400)
     if follow_up and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", follow_up): abort(400)
     with db() as c:
-        cur = c.execute("UPDATE enquiries SET priority=?,assigned_to=?,follow_up_at=? WHERE id=? AND company_id=?", (priority, assigned, follow_up, eid, current_company_id()))
+        assigned = ""
+        if assigned_user_id:
+            assignee = c.execute(
+                "SELECT display_name FROM users WHERE id=? AND company_id=? AND active=1",
+                (assigned_user_id, current_company_id()),
+            ).fetchone()
+            if not assignee:
+                abort(400)
+            assigned = assignee["display_name"]
+        cur = c.execute(
+            "UPDATE enquiries SET priority=?,assigned_to=?,assigned_user_id=?,follow_up_at=? WHERE id=? AND company_id=?",
+            (priority, assigned, assigned_user_id or None, follow_up, eid, current_company_id()),
+        )
     if not cur.rowcount: abort(404)
     log(eid, "details_updated", "Priority, assignment and follow-up updated")
     return redirect(url_for("enquiry_detail", eid=eid))
@@ -492,8 +505,12 @@ def enquiry_detail(eid):
         templates = c.execute("SELECT * FROM reply_templates WHERE company_id=? ORDER BY title", (current_company_id(),)).fetchall()
         tasks = c.execute("SELECT * FROM enquiry_tasks WHERE enquiry_id=? AND company_id=? ORDER BY done,id", (eid, current_company_id())).fetchall()
         notes = c.execute("SELECT * FROM internal_notes WHERE enquiry_id=? AND company_id=? ORDER BY id DESC", (eid, current_company_id())).fetchall()
+        team_members = c.execute(
+            "SELECT id,display_name,role FROM users WHERE company_id=? AND active=1 ORDER BY display_name",
+            (current_company_id(),),
+        ).fetchall()
     brief = build_enquiry_brief(item)
-    return render_template("detail.html", enquiry=item, activities=activities, templates=templates, tasks=tasks, notes=notes, brief=brief)
+    return render_template("detail.html", enquiry=item, activities=activities, templates=templates, tasks=tasks, notes=notes, brief=brief, team_members=team_members)
 
 @app.post("/enquiry/<int:eid>/draft")
 @login_required
