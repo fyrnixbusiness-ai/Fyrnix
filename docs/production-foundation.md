@@ -1,0 +1,78 @@
+# Production foundation: architecture and rollout
+
+Status: implementation plan; this document does not claim that multi-tenancy or durable storage is implemented.
+
+## Release gate
+
+The current application is a single-workspace prototype. Do not onboard unrelated companies or process real customer data until every gate below is implemented and verified. In particular, the current Render configuration points SQLite at `/tmp/guestflow.db`; this is ephemeral storage and must never be treated as durable.
+
+## Target architecture
+
+### Identity and tenant model
+
+- `companies`: immutable UUID primary key, legal/display name, normalized unique slug, status, plan, created/updated timestamps.
+- `users`: UUID primary key, company foreign key, normalized email, password hash (Argon2id preferred), display name, role, active flag, timestamps. Unique constraint on (company_id, normalized_email).
+- Roles: `owner`, `admin`, `agent`, `viewer`. Authorization is enforced server-side for every route and mutation; hiding UI controls is not authorization.
+- Sessions contain only user ID and company ID, are rotated at login, invalidated on logout/password change, and revalidated against active user/company records.
+- Invitations use cryptographically random, single-use, hashed tokens with short expiry. Never expose invite tokens in logs.
+- The first owner is created through a one-time bootstrap flow protected by a deployment secret; disable bootstrap permanently after success.
+
+### Tenant-owned records
+
+Every customer-data table must carry a non-null `company_id` foreign key: enquiries, knowledge, reply_templates, activity, enquiry_tasks, internal_notes, and any future mailbox, message, attachment, subscription, and audit tables. Use composite foreign keys where practical so a child row cannot reference a parent from another tenant.
+
+All reads, updates, deletes, joins, aggregates, exports, background jobs, and email actions must be tenant-scoped. Derive tenant identity from the authenticated server-side session, never from a submitted form field, URL parameter, header, or client-controlled company ID.
+
+Assignments must reference a user in the same company (composite constraint on company_id/user_id); do not retain free-text employee assignment as the authoritative relationship.
+
+### Durable database
+
+- Use managed PostgreSQL in production, with migrations (Alembic) and connection pooling.
+- Keep SQLite only for isolated unit tests if its behavior is compatible with production queries.
+- Configure TLS for database connections and least-privilege credentials.
+- Do not use Render ephemeral filesystem for application data.
+- Before migration: create and verify a backup, record row counts/checksums, run migration in staging, validate relationships and representative records, then perform a controlled cutover.
+- Backups must be automated, encrypted, retained according to a documented policy, and periodically restore-tested.
+
+### Email and AI boundaries
+
+- Mailbox connections belong to a company and are encrypted at rest; OAuth tokens are secrets and must never be rendered to users or logged.
+- Inbound messages must be deduplicated by provider/message identifiers and linked to the correct company mailbox and conversation.
+- Outbound sending must use the connected company mailbox, preserve provider thread identifiers, and record provider acceptance separately from delivery.
+- AI drafts may use only the active company's verified knowledge and enquiry data. Enforce tenant scoping before building prompts. Never allow one tenant's facts, messages, or files into another tenant's context.
+- Sending remains an explicit human action until a separately designed and tested automation policy is approved.
+
+## Required migration sequence
+
+1. **Characterize current behavior:** preserve existing workflow tests and add route-level tests for authorization, CSRF, invalid IDs, and failure paths.
+2. **Introduce schema migrations:** create the first company and owner mapping for legacy records in a transaction. Add company IDs to every tenant-owned table. Fail closed if any record cannot be mapped; never silently drop or orphan data.
+3. **Implement identity:** password hashing, login throttling, session rotation, role checks, invitation lifecycle, account recovery, and owner bootstrap.
+4. **Enforce isolation:** update every SQL query and mutation, then add adversarial tests with two companies. Tests must prove cross-tenant read, write, delete, assignment, search, analytics, task, note, activity, export, and email access are denied.
+5. **Move to PostgreSQL:** add migrations and staging validation; do not switch production until backup/restore and rollback are rehearsed.
+6. **Add employee directory and mailbox integrations:** only after isolation and durable storage are released.
+7. **Production security review:** inspect secrets, cookies, CSRF, rate limits, dependency vulnerabilities, logs/PII, backups, tenant boundaries, and operational recovery.
+
+## Minimum acceptance tests
+
+- Company A cannot read, enumerate, infer, modify, delete, export, or send messages for Company B's records, even by guessing numeric IDs.
+- A user cannot assign work to a user from another company.
+- Every list, count, search, analytics query, activity feed, and customer history is scoped to the current company.
+- Deactivated users and suspended companies lose access immediately, including existing sessions.
+- Invalid, expired, reused, and cross-company invitations fail safely.
+- A migration from the current schema preserves every row and maps all legacy rows to the explicitly selected initial company.
+- PostgreSQL integration tests pass; backups can be restored to a clean environment.
+- No production release is approved while any tenant-isolation test is failing or skipped.
+
+## Current known blockers (verified in the current code)
+
+- Single shared ADMIN_EMAIL / ADMIN_PASSWORD login; no user or company model.
+- Tenant-owned tables do not have company IDs and SQL is not tenant-scoped.
+- Assignment is free text.
+- Render configuration sets DATABASE_PATH to /tmp/guestflow.db.
+- No automated off-site backup/restore workflow.
+- Mail is SMTP-only; no per-company OAuth mailbox or inbound ingestion.
+- AI drafting is disabled until an API key is configured.
+
+## Deployment policy
+
+This branch is intentionally isolated from `main`. Do not merge a partial schema or identity scaffold into production. Do not provision paid database, email, AI, storage, or payment services without explicit cost approval. A release must include migrations, tests, rollback instructions, and a verified deployment report.
