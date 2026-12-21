@@ -123,7 +123,7 @@ class RouteSecurityTests(unittest.TestCase):
         with guestflow.db() as conn:
             self.assertEqual(conn.execute("SELECT active FROM users WHERE id=?", (agent_id,)).fetchone()["active"], 1)
 
-    def test_admin_cannot_grant_admin_role(self):
+    def test_admin_cannot_invite_another_admin(self):
         self.login()
         invite = self.client.post("/team", data={
             "email": "admin2@example.test", "display_name": "Admin Two", "role": "admin"
@@ -133,11 +133,13 @@ class RouteSecurityTests(unittest.TestCase):
         self.client.post(f"/invite/{token}", data={
             "password": "a-very-long-test-password", "confirm_password": "a-very-long-test-password"
         })
-        with guestflow.db() as conn:
-            admin_id = conn.execute("SELECT id FROM users WHERE email=?", ("admin2@example.test",)).fetchone()["id"]
-        with self.client.session_transaction() as sess:
-            sess["role"] = "admin"
-        denied = self.client.post(f"/team/{admin_id}/role", data={"role": "admin"})
+        self.client.post("/logout")
+        self.client.post("/login", data={
+            "email": "admin2@example.test", "password": "a-very-long-test-password"
+        })
+        denied = self.client.post("/team", data={
+            "email": "admin3@example.test", "display_name": "Admin Three", "role": "admin"
+        })
         self.assertEqual(denied.status_code, 403)
 
     def test_workspace_pages_require_authentication(self):
