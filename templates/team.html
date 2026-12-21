@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Team · FYRNIX GuestFlow{% endblock %}
+{% block content %}
+<div class="page-intro"><p class="eyebrow">WORKSPACE ACCESS</p><h1>Team members</h1><p class="muted">Invite colleagues into this workspace and give each person the access they need.</p></div>
+{% if invite_url %}<section class="panel"><h2>Invitation created</h2><p>Share this one-time link with the invited person. It expires in 48 hours and can only be used once.</p><p><a href="{{ invite_url }}">{{ invite_url }}</a></p></section>{% endif %}
+<section class="panel"><h2>Invite a colleague</h2><form method="post" class="form-grid">
+<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<label>Email address<input type="email" name="email" required maxlength="254"></label>
+<label>Name<input name="display_name" required maxlength="120"></label>
+<label>Role<select name="role"><option value="agent">Agent — handle enquiries</option><option value="viewer">Viewer — read only</option><option value="admin">Admin — manage the team</option></select></label>
+<button type="submit">Create invitation</button></form></section>
+<section class="panel"><h2>Active members</h2><div class="data-list">{% for member in members %}<div class="data-row"><div><strong>{{ member.display_name }}</strong><p>{{ member.email }}</p></div><span class="integration-state {% if member.active %}ready{% endif %}">{{ member.role|capitalize }}{% if not member.active %} · Disabled{% endif %}</span></div>{% else %}<p class="muted">No team members yet.</p>{% endfor %}</div></section>
+<section class="panel"><h2>Pending invitations</h2><div class="data-list">{% for invite in invitations %}<div class="data-row"><div><strong>{{ invite.display_name }}</strong><p>{{ invite.email }} · Expires {{ invite.expires_at }}</p></div><span class="integration-state">{{ invite.role|capitalize }}</span></div>{% else %}<p class="muted">No pending invitations.</p>{% endfor %}</div></section>
+{% endblock %}
