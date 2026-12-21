@@ -685,6 +685,8 @@ def team():
         role = request.form.get("role", "agent")
         if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email) or not display_name or role not in ("admin", "agent", "viewer"):
             abort(400)
+        if role == "admin" and session.get("role") != "owner":
+            abort(403)
         token = secrets.token_urlsafe(32)
         token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
         expires = (datetime.now(timezone.utc) + timedelta(hours=48)).isoformat(timespec="seconds")
@@ -740,6 +742,7 @@ def accept_invitation(token):
             flash("Use a password of at least 12 characters and confirm it correctly.", "error")
             return render_template("accept_invitation.html", invitation=invitation)
         with db() as c:
+            c.execute("BEGIN IMMEDIATE")
             current = c.execute(
                 "SELECT * FROM invitations WHERE id=? AND accepted_at IS NULL AND expires_at>?",
                 (invitation["id"], now()),
@@ -755,6 +758,43 @@ def accept_invitation(token):
         flash("Your team account is ready. You can now sign in.", "success")
         return redirect(url_for("login"))
     return render_template("accept_invitation.html", invitation=invitation)
+
+@app.post("/team/<user_id>/toggle")
+@role_required("owner", "admin")
+def toggle_team_member(user_id):
+    if user_id == session.get("user_id"):
+        abort(400)
+    with db() as c:
+        target = c.execute(
+            "SELECT id,role,active FROM users WHERE id=? AND company_id=?",
+            (user_id, session["company_id"]),
+        ).fetchone()
+        if not target or target["role"] == "owner":
+            abort(404)
+        if session.get("role") == "admin" and target["role"] == "admin":
+            abort(403)
+        c.execute("UPDATE users SET active=? WHERE id=?", (0 if target["active"] else 1, user_id))
+    return redirect(url_for("team"))
+
+
+@app.post("/team/<user_id>/role")
+@role_required("owner", "admin")
+def update_team_role(user_id):
+    new_role = request.form.get("role", "")
+    if new_role not in ("admin", "agent", "viewer") or user_id == session.get("user_id"):
+        abort(400)
+    with db() as c:
+        target = c.execute(
+            "SELECT id,role FROM users WHERE id=? AND company_id=?",
+            (user_id, session["company_id"]),
+        ).fetchone()
+        if not target or target["role"] == "owner":
+            abort(404)
+        if session.get("role") == "admin" and (target["role"] == "admin" or new_role == "admin"):
+            abort(403)
+        c.execute("UPDATE users SET role=? WHERE id=?", (new_role, user_id))
+    return redirect(url_for("team"))
+
 
 @app.get("/health")
 def health():
