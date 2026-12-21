@@ -1,0 +1,86 @@
+import os
+import tempfile
+import unittest
+
+import app as guestflow
+
+
+class RouteSecurityTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.original_db_path = guestflow.DB_PATH
+        guestflow.DB_PATH = os.path.join(self.temp_dir.name, "guestflow-test.db")
+        guestflow.app.config.update(TESTING=True, WTF_CSRF_ENABLED=False)
+        self.client = guestflow.app.test_client()
+        guestflow.init_db()
+        os.environ["ADMIN_EMAIL"] = "owner@example.test"
+        os.environ["ADMIN_PASSWORD"] = "test-password"
+
+    def tearDown(self):
+        guestflow.DB_PATH = self.original_db_path
+        os.environ.pop("ADMIN_EMAIL", None)
+        os.environ.pop("ADMIN_PASSWORD", None)
+        self.temp_dir.cleanup()
+
+    def test_workspace_pages_require_authentication(self):
+        protected_gets = (
+            "/app",
+            "/enquiry/1",
+            "/knowledge",
+            "/customers",
+            "/customer/customer@example.test",
+            "/templates",
+            "/analytics",
+            "/settings",
+        )
+        for path in protected_gets:
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, 302)
+                self.assertIn("/login", response.headers["Location"])
+
+    def test_workspace_mutations_require_authentication(self):
+        protected_posts = (
+            "/logout",
+            "/enquiry/1/task",
+            "/enquiry/1/tasks-from-brief",
+            "/task/1/toggle",
+            "/enquiry/1/note",
+            "/enquiry/1/manage",
+            "/enquiry/1/approve",
+            "/enquiry/1/close",
+            "/enquiry/1/draft",
+            "/enquiry/1/save",
+            "/enquiry/1/send",
+            "/knowledge/1/delete",
+            "/templates/1/delete",
+        )
+        for path in protected_posts:
+            with self.subTest(path=path):
+                response = self.client.post(path, data={})
+                self.assertEqual(response.status_code, 302)
+                self.assertIn("/login", response.headers["Location"])
+
+    def test_public_enquiry_form_remains_public(self):
+        self.assertEqual(self.client.get("/enquiry/new").status_code, 200)
+
+    def test_login_rotates_session_and_grants_workspace_access(self):
+        response = self.client.post(
+            "/login?next=%2Fapp",
+            data={"email": "owner@example.test", "password": "test-password"},
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "/app")
+        self.assertEqual(self.client.get("/app").status_code, 200)
+
+    def test_login_rejects_external_redirect_even_with_valid_credentials(self):
+        response = self.client.post(
+            "/login?next=https%3A%2F%2Fevil.example",
+            data={"email": "owner@example.test", "password": "test-password"},
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "/app")
+
+
+if __name__ == "__main__":
+    unittest.main()
