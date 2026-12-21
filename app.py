@@ -166,20 +166,6 @@ def init_db():
                 )
                 BEGIN SELECT RAISE(ABORT, 'cross-company parent reference'); END
             """)
-        c.executescript("""
-            CREATE TRIGGER IF NOT EXISTS trg_enquiry_assignment_insert
-            BEFORE INSERT ON enquiries
-            WHEN NEW.assigned_user_id IS NOT NULL AND NOT EXISTS (
-                SELECT 1 FROM users WHERE id=NEW.assigned_user_id AND company_id=NEW.company_id
-            )
-            BEGIN SELECT RAISE(ABORT, 'cross-company assignment'); END;
-            CREATE TRIGGER IF NOT EXISTS trg_enquiry_assignment_update
-            BEFORE UPDATE OF assigned_user_id, company_id ON enquiries
-            WHEN NEW.assigned_user_id IS NOT NULL AND NOT EXISTS (
-                SELECT 1 FROM users WHERE id=NEW.assigned_user_id AND company_id=NEW.company_id
-            )
-            BEGIN SELECT RAISE(ABORT, 'cross-company assignment'); END;
-        """)
         columns = {row[1] for row in c.execute("PRAGMA table_info(enquiries)").fetchall()}
         # Migrate the former pseudo-status: a saved draft is work in progress, not a workflow state.
         c.execute("UPDATE enquiries SET status='in_progress' WHERE status='draft'")
@@ -195,6 +181,20 @@ def init_db():
         }.items():
             if name not in columns:
                 c.execute(f"ALTER TABLE enquiries ADD COLUMN {name} {declaration}")
+        c.executescript("""
+            CREATE TRIGGER IF NOT EXISTS trg_enquiry_assignment_insert
+            BEFORE INSERT ON enquiries
+            WHEN NEW.assigned_user_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM users WHERE id=NEW.assigned_user_id AND company_id=NEW.company_id
+            )
+            BEGIN SELECT RAISE(ABORT, 'cross-company assignment'); END;
+            CREATE TRIGGER IF NOT EXISTS trg_enquiry_assignment_update
+            BEFORE UPDATE OF assigned_user_id, company_id ON enquiries
+            WHEN NEW.assigned_user_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM users WHERE id=NEW.assigned_user_id AND company_id=NEW.company_id
+            )
+            BEGIN SELECT RAISE(ABORT, 'cross-company assignment'); END;
+        """)
         if c.execute("SELECT COUNT(*) FROM knowledge").fetchone()[0] == 0:
             c.execute("INSERT INTO knowledge(title,content,updated_at) VALUES(?,?,?)",
                       ("Company information", "Add verified company information here before generating replies.", now()))
