@@ -3,13 +3,16 @@ import hmac
 import sqlite3
 import smtplib
 import re
+import secrets
+import hashlib
+import uuid
 from email.message import EmailMessage
 from functools import wraps
 from datetime import datetime, timezone, timedelta
 from urllib.parse import urlsplit
 from flask import Flask, render_template, request, redirect, url_for, session, flash, abort
 from flask_wtf.csrf import CSRFProtect
-from werkzeug.security import check_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 from openai import OpenAI
 from enquiry_intelligence import build_enquiry_brief, classify_enquiry, detect_language
 
@@ -49,6 +52,38 @@ def db():
 def init_db():
     with db() as c:
         c.executescript("""
+        CREATE TABLE IF NOT EXISTS companies (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          slug TEXT NOT NULL UNIQUE,
+          status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','suspended')),
+          created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS users (
+          id TEXT PRIMARY KEY,
+          company_id TEXT NOT NULL REFERENCES companies(id),
+          email TEXT NOT NULL,
+          display_name TEXT NOT NULL,
+          password_hash TEXT NOT NULL,
+          role TEXT NOT NULL CHECK(role IN ('owner','admin','agent','viewer')),
+          active INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL,
+          UNIQUE(company_id,email)
+        );
+        CREATE INDEX IF NOT EXISTS idx_users_company ON users(company_id, active);
+        CREATE TABLE IF NOT EXISTS invitations (
+          id TEXT PRIMARY KEY,
+          company_id TEXT NOT NULL REFERENCES companies(id),
+          email TEXT NOT NULL,
+          display_name TEXT NOT NULL,
+          role TEXT NOT NULL CHECK(role IN ('admin','agent','viewer')),
+          token_hash TEXT NOT NULL UNIQUE,
+          expires_at TEXT NOT NULL,
+          accepted_at TEXT,
+          created_by TEXT NOT NULL REFERENCES users(id),
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_invitations_company ON invitations(company_id, expires_at);
         CREATE TABLE IF NOT EXISTS enquiries (
           id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT NOT NULL,
           subject TEXT NOT NULL, message TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'new',
@@ -79,6 +114,28 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_login_attempts_ip_time
           ON login_attempts(ip_address, attempted_at);
         """)
+        # Bootstrap one legacy workspace and its owner. This deliberately does not
+        # enable creation of additional companies until every data query is tenant-scoped.
+        c.execute(
+            "INSERT OR IGNORE INTO companies(id,name,slug,status,created_at) VALUES(?,?,?,?,?)",
+            ("legacy-company", os.environ.get("COMPANY_NAME", "GuestFlow Workspace"),
+             "legacy-workspace", "active", now()),
+        )
+        admin_email = os.environ.get("ADMIN_EMAIL", "").strip().lower()
+        admin_hash = os.environ.get("ADMIN_PASSWORD_HASH", "")
+        admin_password = os.environ.get("ADMIN_PASSWORD", "")
+        if admin_email and (admin_hash or admin_password):
+            existing_owner = c.execute(
+                "SELECT id FROM users WHERE company_id=? AND lower(email)=?",
+                ("legacy-company", admin_email),
+            ).fetchone()
+            if not existing_owner:
+                c.execute(
+                    "INSERT INTO users(id,company_id,email,display_name,password_hash,role,active,created_at) VALUES(?,?,?,?,?,?,1,?)",
+                    (str(uuid.uuid4()), "legacy-company", admin_email,
+                     os.environ.get("ADMIN_DISPLAY_NAME", "Workspace owner"),
+                     admin_hash or generate_password_hash(admin_password), "owner", now()),
+                )
         columns = {row[1] for row in c.execute("PRAGMA table_info(enquiries)").fetchall()}
         # Migrate the former pseudo-status: a saved draft is work in progress, not a workflow state.
         c.execute("UPDATE enquiries SET status='in_progress' WHERE status='draft'")
@@ -161,9 +218,36 @@ def login_required(fn):
         return fn(*args, **kwargs)
     return wrapped
 
+def role_required(*allowed_roles):
+    def decorator(fn):
+        @wraps(fn)
+        @login_required
+        def wrapped(*args, **kwargs):
+            if session.get("role") not in allowed_roles:
+                abort(403)
+            return fn(*args, **kwargs)
+        return wrapped
+    return decorator
+
 @app.before_request
 def ensure_db():
     init_db()
+    if session.get("logged_in"):
+        with db() as c:
+            user = c.execute(
+                "SELECT users.active, users.role, users.company_id, companies.status "
+                "FROM users JOIN companies ON companies.id=users.company_id WHERE users.id=?",
+                (session.get("user_id"),),
+            ).fetchone()
+        if (not user or not user["active"] or user["status"] != "active"
+                or user["company_id"] != session.get("company_id")):
+            session.clear()
+            if request.endpoint not in ("login", "product_home", "product_preview", "public_enquiry", "health"):
+                return redirect(url_for("login", next=request.path))
+        else:
+            session["role"] = user["role"]
+            if request.method == "POST" and user["role"] == "viewer" and request.endpoint not in ("logout", "public_enquiry"):
+                abort(403)
 
 @app.get("/")
 def product_home():
@@ -213,8 +297,6 @@ def dashboard():
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
-        # Apply a rolling-window IP limit before checking credentials.
-        # Do not trust X-Forwarded-For unless a trusted proxy is explicitly configured.
         client_ip = request.remote_addr or "unknown"
         cutoff = (datetime.now(timezone.utc) - timedelta(minutes=15)).isoformat(timespec="seconds")
         with db() as c:
@@ -226,32 +308,35 @@ def login():
         if recent_failures >= 10:
             flash("Too many sign-in attempts. Please wait 15 minutes before trying again.", "error")
             return render_template("login.html"), 429
-        email = os.environ.get("ADMIN_EMAIL", "")
-        password = os.environ.get("ADMIN_PASSWORD", "")
-        password_hash = os.environ.get("ADMIN_PASSWORD_HASH", "")
         submitted_email = request.form.get("email", "").strip().lower()
         submitted_password = request.form.get("password", "")
-        password_valid = False
-        if password_hash:
+        with db() as c:
+            user = c.execute(
+                "SELECT users.*, companies.status AS company_status FROM users "
+                "JOIN companies ON companies.id=users.company_id "
+                "WHERE lower(users.email)=? AND users.active=1 ORDER BY users.created_at LIMIT 1",
+                (submitted_email,),
+            ).fetchone()
+        valid = False
+        if user and user["company_status"] == "active":
             try:
-                password_valid = check_password_hash(password_hash, submitted_password)
+                valid = check_password_hash(user["password_hash"], submitted_password)
             except (ValueError, TypeError):
-                app.logger.warning("ADMIN_PASSWORD_HASH is invalid; refusing password authentication.")
-        elif password:
-            # Backward compatibility for existing deployments; migrate to ADMIN_PASSWORD_HASH.
-            password_valid = hmac.compare_digest(submitted_password, password)
-        if email and (password or password_hash) and hmac.compare_digest(submitted_email, email.strip().lower()) and password_valid:
+                app.logger.warning("Stored user password hash is invalid; refusing authentication.")
+        if valid:
             with db() as c:
                 c.execute("DELETE FROM login_attempts WHERE ip_address=?", (client_ip,))
             session.clear()
+            session.permanent = True
             session["logged_in"] = True
+            session["user_id"] = user["id"]
+            session["company_id"] = user["company_id"]
+            session["role"] = user["role"]
+            session["display_name"] = user["display_name"]
             next_url = request.args.get("next", "")
             return redirect(next_url if is_safe_redirect(next_url) else url_for("dashboard"))
         with db() as c:
-            c.execute(
-                "INSERT INTO login_attempts(ip_address, attempted_at) VALUES(?,?)",
-                (client_ip, now()),
-            )
+            c.execute("INSERT INTO login_attempts(ip_address, attempted_at) VALUES(?,?)", (client_ip, now()))
         flash("Invalid email or password.", "error")
     return render_template("login.html")
 
@@ -582,12 +667,94 @@ def settings():
       ("Admin login",bool(os.environ.get("ADMIN_EMAIL") and (os.environ.get("ADMIN_PASSWORD_HASH") or os.environ.get("ADMIN_PASSWORD"))),"Prefer ADMIN_PASSWORD_HASH; plaintext ADMIN_PASSWORD remains temporarily supported for legacy deployments."),
       ("Persistent database",bool(os.environ.get("DATABASE_PATH")) and not os.environ.get("DATABASE_PATH", "").startswith("/tmp/"),"A configured path alone does not guarantee persistence; a persistent disk or managed database is required."),
       ("Inbound email",False,"Gmail / Outlook mailbox ingestion is not connected."),
-      ("Team accounts",False,"This build is a single-admin workspace; employee roles and tenant isolation are not implemented."),
+      ("Team accounts",True,"Company owner/admin can invite employees with admin, agent or read-only viewer roles. Only the legacy workspace is enabled; multi-company tenant isolation is not yet released."),
       ("Backups",False,"No automated off-site backup destination is configured."),
       ("Enquiry Brief",True,"Rule-based extraction is available without an AI API key; verify every extracted detail."),
       ("Dashboard follow-up alerts",True,"Due and overdue follow-ups appear in the dashboard; external email or push notifications are not configured.")
     ]
     return render_template("settings.html",checks=checks)
+
+
+@app.route("/team", methods=["GET", "POST"])
+@role_required("owner", "admin")
+def team():
+    invite_url = None
+    if request.method == "POST":
+        email = request.form.get("email", "").strip().lower()
+        display_name = request.form.get("display_name", "").strip()[:120]
+        role = request.form.get("role", "agent")
+        if not re.fullmatch(r"[^@\\s]+@[^@\\s]+\\.[^@\\s]+", email) or not display_name or role not in ("admin", "agent", "viewer"):
+            abort(400)
+        token = secrets.token_urlsafe(32)
+        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        expires = (datetime.now(timezone.utc) + timedelta(hours=48)).isoformat(timespec="seconds")
+        try:
+            with db() as c:
+                existing = c.execute(
+                    "SELECT 1 FROM users WHERE company_id=? AND lower(email)=?",
+                    (session["company_id"], email),
+                ).fetchone()
+                pending = c.execute(
+                    "SELECT 1 FROM invitations WHERE company_id=? AND lower(email)=? AND accepted_at IS NULL AND expires_at>?",
+                    (session["company_id"], email, now()),
+                ).fetchone()
+                if existing or pending:
+                    flash("This email already has an account or a pending invitation.", "error")
+                else:
+                    c.execute(
+                        "INSERT INTO invitations(id,company_id,email,display_name,role,token_hash,expires_at,created_by,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                        (str(uuid.uuid4()), session["company_id"], email, display_name, role,
+                         token_hash, expires, session["user_id"], now()),
+                    )
+                    invite_url = url_for("accept_invitation", token=token, _external=True)
+        except sqlite3.IntegrityError:
+            flash("Could not create the invitation. Please try again.", "error")
+    with db() as c:
+        members = c.execute(
+            "SELECT id,email,display_name,role,active,created_at FROM users WHERE company_id=? ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 WHEN 'agent' THEN 2 ELSE 3 END, display_name",
+            (session["company_id"],),
+        ).fetchall()
+        invitations = c.execute(
+            "SELECT email,display_name,role,expires_at FROM invitations WHERE company_id=? AND accepted_at IS NULL AND expires_at>? ORDER BY created_at DESC",
+            (session["company_id"], now()),
+        ).fetchall()
+    return render_template("team.html", members=members, invitations=invitations, invite_url=invite_url)
+
+
+@app.route("/invite/<token>", methods=["GET", "POST"])
+def accept_invitation(token):
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    with db() as c:
+        invitation = c.execute(
+            "SELECT invitations.*, companies.status AS company_status FROM invitations "
+            "JOIN companies ON companies.id=invitations.company_id "
+            "WHERE invitations.token_hash=? AND invitations.accepted_at IS NULL AND invitations.expires_at>?",
+            (token_hash, now()),
+        ).fetchone()
+    if not invitation or invitation["company_status"] != "active":
+        abort(404)
+    if request.method == "POST":
+        password = request.form.get("password", "")
+        confirmation = request.form.get("confirm_password", "")
+        if len(password) < 12 or password != confirmation:
+            flash("Use a password of at least 12 characters and confirm it correctly.", "error")
+            return render_template("accept_invitation.html", invitation=invitation)
+        with db() as c:
+            current = c.execute(
+                "SELECT * FROM invitations WHERE id=? AND accepted_at IS NULL AND expires_at>?",
+                (invitation["id"], now()),
+            ).fetchone()
+            if not current:
+                abort(404)
+            c.execute(
+                "INSERT INTO users(id,company_id,email,display_name,password_hash,role,active,created_at) VALUES(?,?,?,?,?,?,1,?)",
+                (str(uuid.uuid4()), current["company_id"], current["email"], current["display_name"],
+                 generate_password_hash(password), current["role"], now()),
+            )
+            c.execute("UPDATE invitations SET accepted_at=? WHERE id=? AND accepted_at IS NULL", (now(), current["id"]))
+        flash("Your team account is ready. You can now sign in.", "success")
+        return redirect(url_for("login"))
+    return render_template("accept_invitation.html", invitation=invitation)
 
 @app.get("/health")
 def health():
