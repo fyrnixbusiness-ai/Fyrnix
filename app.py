@@ -24,6 +24,19 @@ app.config.update(
     MAX_CONTENT_LENGTH=1_000_000,
 )
 csrf = CSRFProtect(app)
+
+
+@app.after_request
+def add_security_headers(response):
+    """Apply browser security headers consistently to every response."""
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'")
+    if request.is_secure:
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+    return response
 if os.environ.get("RENDER") and not os.environ.get("SECRET_KEY"):
     raise RuntimeError("Set a strong SECRET_KEY in the hosting environment.")
 
