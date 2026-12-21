@@ -69,12 +69,13 @@ Assignments must reference a user in the same company (composite constraint on c
 - Added a GitHub Actions workflow to run the unittest suite on pushes to main/feature branches and on pull requests.
 - Added support for a Werkzeug password hash in `ADMIN_PASSWORD_HASH`; it takes precedence over the legacy plaintext `ADMIN_PASSWORD` setting. Existing deployments remain compatible during migration.
 - Added baseline browser security response headers (content-type sniffing protection, clickjacking protection, referrer policy, restricted device permissions, frame-ancestor policy, and HSTS on HTTPS) with regression tests.
+- Added a rolling 15-minute IP-based login throttle (10 failed attempts), expired-attempt cleanup, and reset after successful authentication, with regression tests. It deliberately does not trust arbitrary forwarded-IP headers.
 - These tests characterize the existing single-admin boundary only. They do not prove tenant isolation, employee roles, PostgreSQL compatibility, or production readiness.
-- GitHub Actions run #23 completed successfully on 21 December 2026: all 30 discovered tests passed on Python 3.12. The run checked out the current branch head and completed the full unittest suite. This verifies the current single-workspace prototype test suite, not multi-tenant or PostgreSQL readiness.
+- GitHub Actions push run #29 completed successfully on 21 December 2026: all 32 discovered tests passed on Python 3.12. This verifies the current single-workspace prototype test suite, not multi-tenant or PostgreSQL readiness.
 
 ## Current known blockers (verified in the current code)
 
-- Single shared admin login (supports hashed password configuration); no user or company model.
+- Single shared admin login (supports hashed password configuration and IP-based failed-login throttling); no user or company model.
 - Tenant-owned tables do not have company IDs and SQL is not tenant-scoped.
 - Assignment is free text.
 - Render configuration sets DATABASE_PATH to /tmp/guestflow.db.
