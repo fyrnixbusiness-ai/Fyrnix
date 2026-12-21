@@ -484,10 +484,10 @@ def enquiry_detail(eid):
         if not item: abort(404)
         if item["status"] == "new":
             next_status = apply_status_action(item["status"], "start_work")
-            c.execute("UPDATE enquiries SET status=? WHERE id=?", (next_status, eid))
+            c.execute("UPDATE enquiries SET status=? WHERE id=? AND company_id=?", (next_status, eid, current_company_id()))
             c.execute("INSERT INTO activity(enquiry_id,action,details,created_at,company_id) VALUES(?,?,?,?,?)",
                       (eid, "work_started", "Enquiry opened by a team member", now(), current_company_id()))
-            item = c.execute("SELECT * FROM enquiries WHERE id=?", (eid,)).fetchone()
+            item = c.execute("SELECT * FROM enquiries WHERE id=? AND company_id=?", (eid, current_company_id())).fetchone()
         activities = c.execute("SELECT * FROM activity WHERE enquiry_id=? AND company_id=? ORDER BY id DESC", (eid, current_company_id())).fetchall()
         templates = c.execute("SELECT * FROM reply_templates WHERE company_id=? ORDER BY title", (current_company_id(),)).fetchall()
         tasks = c.execute("SELECT * FROM enquiry_tasks WHERE enquiry_id=? AND company_id=? ORDER BY done,id", (eid, current_company_id())).fetchall()
@@ -499,7 +499,7 @@ def enquiry_detail(eid):
 @login_required
 def generate_draft(eid):
     with db() as c:
-        item = c.execute("SELECT * FROM enquiries WHERE id=?", (eid,)).fetchone()
+        item = c.execute("SELECT * FROM enquiries WHERE id=? AND company_id=?", (eid, current_company_id())).fetchone()
         facts = c.execute("SELECT title,content FROM knowledge WHERE company_id=? ORDER BY id", (current_company_id(),)).fetchall()
     if not item: abort(404)
     if not os.environ.get("OPENAI_API_KEY"):
@@ -543,14 +543,14 @@ Return only the proposed email reply."""
 def save_draft(eid):
     draft = request.form.get("draft", "").strip()
     with db() as c:
-        item = c.execute("SELECT status FROM enquiries WHERE id=?", (eid,)).fetchone()
+        item = c.execute("SELECT status FROM enquiries WHERE id=? AND company_id=?", (eid, current_company_id())).fetchone()
         if not item: abort(404)
         try:
             next_status = apply_status_action(item["status"], "edit_draft")
         except ValueError as exc:
             flash(str(exc), "error")
             return redirect(url_for("enquiry_detail", eid=eid))
-        c.execute("UPDATE enquiries SET draft=?,status=? WHERE id=?", (draft, next_status, eid))
+        c.execute("UPDATE enquiries SET draft=?,status=? WHERE id=? AND company_id=?", (draft, next_status, eid, current_company_id()))
     log(eid, "draft_edited", "Draft edited by a team member. Any previous approval was reset.")
     flash("Draft saved.", "success")
     return redirect(url_for("enquiry_detail", eid=eid))
@@ -559,7 +559,7 @@ def save_draft(eid):
 @login_required
 def send_reply(eid):
     with db() as c:
-        item = c.execute("SELECT * FROM enquiries WHERE id=?", (eid,)).fetchone()
+        item = c.execute("SELECT * FROM enquiries WHERE id=? AND company_id=?", (eid, current_company_id())).fetchone()
     if not item: abort(404)
     required = ["SMTP_HOST", "SMTP_USER", "SMTP_PASSWORD", "FROM_EMAIL"]
     if item["status"] != "approved":
