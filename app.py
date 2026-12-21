@@ -153,8 +153,8 @@ def init_db():
             "travel_date": "TEXT NOT NULL DEFAULT ''",
             "follow_up_at": "TEXT NOT NULL DEFAULT ''",
             "has_missing_info": "INTEGER NOT NULL DEFAULT 1",
-            "language": "TEXT NOT NULL DEFAULT 'English / unknown (estimated)',
-            "assigned_user_id": "TEXT""
+            "language": "TEXT NOT NULL DEFAULT 'English / unknown (estimated)'",
+            "assigned_user_id": "TEXT"
         }.items():
             if name not in columns:
                 c.execute(f"ALTER TABLE enquiries ADD COLUMN {name} {declaration}")
