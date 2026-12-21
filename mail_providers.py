@@ -197,7 +197,7 @@ def fetch_messages(provider, access_token, page_size=50, page_token=None, tenant
     config = _provider_config(provider, tenant)
     page_size = max(1, min(int(page_size), 100))
     if provider == "google":
-        params = {"maxResults": page_size}
+        params = {"maxResults": page_size, "q": "in:inbox"}
         if page_token:
             params["pageToken"] = page_token
         listing = _request(config["api"] + "/users/me/messages?" + urllib.parse.urlencode(params),
