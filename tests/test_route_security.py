@@ -15,11 +15,11 @@ class RouteSecurityTests(unittest.TestCase):
         self.original_admin_password_hash = os.environ.get("ADMIN_PASSWORD_HASH")
         guestflow.DB_PATH = os.path.join(self.temp_dir.name, "guestflow-test.db")
         guestflow.app.config.update(TESTING=True, WTF_CSRF_ENABLED=False, SESSION_COOKIE_SECURE=False)
-        self.client = guestflow.app.test_client()
-        guestflow.init_db()
         os.environ["ADMIN_EMAIL"] = "owner@example.test"
         os.environ["ADMIN_PASSWORD"] = "test-password"
         os.environ.pop("ADMIN_PASSWORD_HASH", None)
+        self.client = guestflow.app.test_client()
+        guestflow.init_db()
 
     def tearDown(self):
         guestflow.DB_PATH = self.original_db_path
@@ -92,8 +92,9 @@ class RouteSecurityTests(unittest.TestCase):
 
     def test_deactivated_user_loses_existing_session(self):
         self.login()
+        user_id = self._session_user_id()
         with guestflow.db() as conn:
-            conn.execute("UPDATE users SET active=0 WHERE id=?", (self.client.get_cookie("session").value and self._session_user_id(),))
+            conn.execute("UPDATE users SET active=0 WHERE id=?", (user_id,))
         response = self.client.get("/app")
         self.assertEqual(response.status_code, 302)
         self.assertIn("/login", response.headers["Location"])
