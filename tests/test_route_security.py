@@ -158,6 +158,18 @@ class RouteSecurityTests(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(self.enquiry_status(enquiry_id)[0], "closed")
 
+    def test_security_headers_are_applied_to_public_responses(self):
+        response = self.client.get("/enquiry/new")
+        self.assertEqual(response.headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(response.headers.get("X-Frame-Options"), "DENY")
+        self.assertEqual(response.headers.get("Referrer-Policy"), "strict-origin-when-cross-origin")
+        self.assertEqual(response.headers.get("Permissions-Policy"), "camera=(), microphone=(), geolocation=()")
+        self.assertEqual(response.headers.get("Content-Security-Policy"), "frame-ancestors 'none'")
+
+    def test_hsts_is_set_for_https_responses(self):
+        response = self.client.get("/health", base_url="https://guestflow.example.test")
+        self.assertIn("max-age=31536000", response.headers.get("Strict-Transport-Security", ""))
+
     def test_public_enquiry_form_remains_public(self):
         self.assertEqual(self.client.get("/enquiry/new").status_code, 200)
 
