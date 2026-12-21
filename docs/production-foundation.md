@@ -70,7 +70,7 @@ Assignments must reference a user in the same company (composite constraint on c
 - Added support for a Werkzeug password hash in `ADMIN_PASSWORD_HASH`; it takes precedence over the legacy plaintext `ADMIN_PASSWORD` setting. Existing deployments remain compatible during migration.
 - Added baseline browser security response headers (content-type sniffing protection, clickjacking protection, referrer policy, restricted device permissions, frame-ancestor policy, and HSTS on HTTPS) with regression tests.
 - These tests characterize the existing single-admin boundary only. They do not prove tenant isolation, employee roles, PostgreSQL compatibility, or production readiness.
-- GitHub Actions run #17 completed successfully on 21 December 2026: all 28 discovered tests passed, including the new route and password-hash tests. This verifies the current prototype test suite, not multi-tenant or PostgreSQL readiness.
+- GitHub Actions run #23 completed successfully on 21 December 2026: all 30 discovered tests passed on Python 3.12. The run checked out the current branch head and completed the full unittest suite. This verifies the current single-workspace prototype test suite, not multi-tenant or PostgreSQL readiness.
 
 ## Current known blockers (verified in the current code)
 
