@@ -5,7 +5,7 @@ import smtplib
 import re
 from email.message import EmailMessage
 from functools import wraps
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from urllib.parse import urlsplit
 from flask import Flask, render_template, request, redirect, url_for, session, flash, abort
 from flask_wtf.csrf import CSRFProtect
@@ -71,6 +71,13 @@ def init_db():
           id INTEGER PRIMARY KEY AUTOINCREMENT, enquiry_id INTEGER NOT NULL,
           note TEXT NOT NULL, created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS login_attempts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          ip_address TEXT NOT NULL,
+          attempted_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_login_attempts_ip_time
+          ON login_attempts(ip_address, attempted_at);
         """)
         columns = {row[1] for row in c.execute("PRAGMA table_info(enquiries)").fetchall()}
         # Migrate the former pseudo-status: a saved draft is work in progress, not a workflow state.
@@ -206,6 +213,19 @@ def dashboard():
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
+        # Apply a rolling-window IP limit before checking credentials.
+        # Do not trust X-Forwarded-For unless a trusted proxy is explicitly configured.
+        client_ip = request.remote_addr or "unknown"
+        cutoff = (datetime.now(timezone.utc) - timedelta(minutes=15)).isoformat(timespec="seconds")
+        with db() as c:
+            c.execute("DELETE FROM login_attempts WHERE attempted_at < ?", (cutoff,))
+            recent_failures = c.execute(
+                "SELECT COUNT(*) FROM login_attempts WHERE ip_address=? AND attempted_at>=?",
+                (client_ip, cutoff),
+            ).fetchone()[0]
+        if recent_failures >= 10:
+            flash("Too many sign-in attempts. Please wait 15 minutes before trying again.", "error")
+            return render_template("login.html"), 429
         email = os.environ.get("ADMIN_EMAIL", "")
         password = os.environ.get("ADMIN_PASSWORD", "")
         password_hash = os.environ.get("ADMIN_PASSWORD_HASH", "")
@@ -221,10 +241,17 @@ def login():
             # Backward compatibility for existing deployments; migrate to ADMIN_PASSWORD_HASH.
             password_valid = hmac.compare_digest(submitted_password, password)
         if email and (password or password_hash) and hmac.compare_digest(submitted_email, email.strip().lower()) and password_valid:
+            with db() as c:
+                c.execute("DELETE FROM login_attempts WHERE ip_address=?", (client_ip,))
             session.clear()
             session["logged_in"] = True
             next_url = request.args.get("next", "")
             return redirect(next_url if is_safe_redirect(next_url) else url_for("dashboard"))
+        with db() as c:
+            c.execute(
+                "INSERT INTO login_attempts(ip_address, attempted_at) VALUES(?,?)",
+                (client_ip, now()),
+            )
         flash("Invalid email or password.", "error")
     return render_template("login.html")
 
