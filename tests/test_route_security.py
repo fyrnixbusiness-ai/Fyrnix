@@ -142,6 +142,39 @@ class RouteSecurityTests(unittest.TestCase):
         })
         self.assertEqual(denied.status_code, 403)
 
+    def test_company_scoping_blocks_cross_workspace_enquiry_and_knowledge_access(self):
+        self.login()
+        legacy_id = self.create_enquiry()
+        with guestflow.db() as conn:
+            conn.execute(
+                "INSERT INTO companies(id,name,slug,status,created_at) VALUES(?,?,?,?,?)",
+                ("company-b", "Company B", "company-b", "active", guestflow.now()),
+            )
+            conn.execute(
+                "INSERT INTO users(id,company_id,email,display_name,password_hash,role,active,created_at) VALUES(?,?,?,?,?,?,1,?)",
+                ("user-b", "company-b", "owner-b@example.test", "Company B Owner",
+                 generate_password_hash("company-b-password"), "owner", guestflow.now()),
+            )
+            conn.execute(
+                "INSERT INTO enquiries(name,email,subject,message,status,created_at,company_id) VALUES(?,?,?,?,?,?,?)",
+                ("B Customer", "b@example.test", "B enquiry", "Private B message", "new", guestflow.now(), "company-b"),
+            )
+            conn.execute(
+                "INSERT INTO knowledge(title,content,updated_at,company_id) VALUES(?,?,?,?)",
+                ("B private facts", "Company B only", guestflow.now(), "company-b"),
+            )
+        self.client.post("/logout")
+        login = self.client.post("/login", data={
+            "email": "owner-b@example.test", "password": "company-b-password"
+        })
+        self.assertEqual(login.status_code, 302)
+        self.assertEqual(self.client.get(f"/enquiry/{legacy_id}").status_code, 404)
+        self.assertEqual(self.client.post(f"/enquiry/{legacy_id}/note", data={"note": "Cross-tenant"}).status_code, 404)
+        knowledge = self.client.get("/knowledge")
+        self.assertEqual(knowledge.status_code, 200)
+        self.assertIn(b"B private facts", knowledge.data)
+        self.assertNotIn(b"Company information", knowledge.data)
+
     def test_workspace_pages_require_authentication(self):
         protected_gets = (
             "/app",
