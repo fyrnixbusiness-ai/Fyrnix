@@ -461,6 +461,62 @@ class RouteSecurityTests(unittest.TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.headers["Location"], "/app")
 
+    def test_assignment_dropdown_lists_active_company_members_and_saves_selection(self):
+        enquiry_id = self.create_enquiry(status="in_progress")
+        with guestflow.db() as conn:
+            conn.execute(
+                "INSERT INTO users(id,company_id,email,display_name,password_hash,role,active,created_at) VALUES(?,?,?,?,?,?,1,?)",
+                ("agent-1", "legacy-company", "agent@example.test", "Team Agent",
+                 generate_password_hash("agent-password"), "agent", guestflow.now()),
+            )
+        self.login()
+        detail = self.client.get(f"/enquiry/{enquiry_id}")
+        self.assertEqual(detail.status_code, 200)
+        self.assertIn(b'name="assigned_user_id"', detail.data)
+        self.assertIn(b'Team Agent', detail.data)
+        saved = self.client.post(f"/enquiry/{enquiry_id}/manage", data={
+            "priority": "high", "assigned_user_id": "agent-1", "follow_up_at": ""
+        })
+        self.assertEqual(saved.status_code, 302)
+        with guestflow.db() as conn:
+            row = conn.execute(
+                "SELECT assigned_user_id,assigned_to,priority FROM enquiries WHERE id=? AND company_id=?",
+                (enquiry_id, "legacy-company"),
+            ).fetchone()
+        self.assertEqual(row["assigned_user_id"], "agent-1")
+        self.assertEqual(row["assigned_to"], "Team Agent")
+        self.assertEqual(row["priority"], "high")
+
+    def test_public_enquiries_always_enter_the_legacy_workspace(self):
+        with guestflow.db() as conn:
+            conn.execute(
+                "INSERT INTO companies(id,name,slug,status,created_at) VALUES(?,?,?,?,?)",
+                ("company-b", "Company B", "company-b", "active", guestflow.now()),
+            )
+            conn.execute(
+                "INSERT INTO users(id,company_id,email,display_name,password_hash,role,active,created_at) VALUES(?,?,?,?,?,?,1,?)",
+                ("user-b", "company-b", "owner-b@example.test", "Company B Owner",
+                 generate_password_hash("company-b-password"), "owner", guestflow.now()),
+            )
+        self.client.post("/login", data={
+            "email": "owner-b@example.test", "password": "company-b-password"
+        })
+        response = self.client.post("/enquiry/new", data={
+            "name": "Public Customer", "email": "public@example.test",
+            "subject": "Tour request", "message": "We would like to visit Reykjavik tomorrow."
+        })
+        self.assertEqual(response.status_code, 200)
+        with guestflow.db() as conn:
+            enquiry = conn.execute(
+                "SELECT company_id FROM enquiries WHERE email=? ORDER BY id DESC LIMIT 1",
+                ("public@example.test",),
+            ).fetchone()
+            activity = conn.execute(
+                "SELECT company_id FROM activity WHERE action='received' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        self.assertEqual(enquiry["company_id"], "legacy-company")
+        self.assertEqual(activity["company_id"], "legacy-company")
+
 
 if __name__ == "__main__":
     unittest.main()
