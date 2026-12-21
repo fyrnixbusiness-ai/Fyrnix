@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlsplit
 from flask import Flask, render_template, request, redirect, url_for, session, flash, abort
 from flask_wtf.csrf import CSRFProtect
+from werkzeug.security import check_password_hash
 from openai import OpenAI
 from enquiry_intelligence import build_enquiry_brief, classify_enquiry, detect_language
 
@@ -194,9 +195,19 @@ def login():
     if request.method == "POST":
         email = os.environ.get("ADMIN_EMAIL", "")
         password = os.environ.get("ADMIN_PASSWORD", "")
+        password_hash = os.environ.get("ADMIN_PASSWORD_HASH", "")
         submitted_email = request.form.get("email", "").strip().lower()
         submitted_password = request.form.get("password", "")
-        if email and password and hmac.compare_digest(submitted_email, email.strip().lower()) and hmac.compare_digest(submitted_password, password):
+        password_valid = False
+        if password_hash:
+            try:
+                password_valid = check_password_hash(password_hash, submitted_password)
+            except (ValueError, TypeError):
+                app.logger.warning("ADMIN_PASSWORD_HASH is invalid; refusing password authentication.")
+        elif password:
+            # Backward compatibility for existing deployments; migrate to ADMIN_PASSWORD_HASH.
+            password_valid = hmac.compare_digest(submitted_password, password)
+        if email and (password or password_hash) and hmac.compare_digest(submitted_email, email.strip().lower()) and password_valid:
             session.clear()
             session["logged_in"] = True
             next_url = request.args.get("next", "")
@@ -528,7 +539,7 @@ def settings():
     checks=[
       ("AI drafting",bool(os.environ.get("OPENAI_API_KEY")),"Requires an API key and may incur usage charges."),
       ("Outgoing email",all(os.environ.get(k) for k in ("SMTP_HOST","SMTP_USER","SMTP_PASSWORD","FROM_EMAIL")),"SMTP must be configured before replies can be sent."),
-      ("Admin login",bool(os.environ.get("ADMIN_EMAIL") and os.environ.get("ADMIN_PASSWORD")),"Configured through private hosting environment variables."),
+      ("Admin login",bool(os.environ.get("ADMIN_EMAIL") and (os.environ.get("ADMIN_PASSWORD_HASH") or os.environ.get("ADMIN_PASSWORD"))),"Prefer ADMIN_PASSWORD_HASH; plaintext ADMIN_PASSWORD remains temporarily supported for legacy deployments."),
       ("Persistent database",bool(os.environ.get("DATABASE_PATH")) and not os.environ.get("DATABASE_PATH", "").startswith("/tmp/"),"A configured path alone does not guarantee persistence; a persistent disk or managed database is required."),
       ("Inbound email",False,"Gmail / Outlook mailbox ingestion is not connected."),
       ("Team accounts",False,"This build is a single-admin workspace; employee roles and tenant isolation are not implemented."),
