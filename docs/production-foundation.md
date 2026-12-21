@@ -71,15 +71,16 @@ Assignments must reference a user in the same company (composite constraint on c
 - Added baseline browser security response headers (content-type sniffing protection, clickjacking protection, referrer policy, restricted device permissions, frame-ancestor policy, and HSTS on HTTPS) with regression tests.
 - Added a rolling 15-minute IP-based login throttle (10 failed attempts), expired-attempt cleanup, and reset after successful authentication, with regression tests. It deliberately does not trust arbitrary forwarded-IP headers.
 - Added a company record and per-user accounts with stored password hashes, company-bound invitation records, 48-hour single-use invitation tokens stored only as SHA-256 hashes, account activation, active-user/company checks on every request, and server-side owner/admin/agent/viewer role enforcement. Viewer accounts are read-only. The legacy admin environment settings bootstrap the initial workspace owner only; subsequent authentication uses the account's stored password hash.
+- Added `company_id` ownership columns and indexes to enquiries, knowledge, reply templates, activity, tasks, and internal notes, backfilling existing rows to the legacy workspace. Workspace list/detail/search/analytics reads and record mutations are scoped to the authenticated session company. Added an adversarial test proving a second company cannot read or modify the first company's enquiry and cannot see its knowledge entries.
 - Added a team management page and invitation acceptance flow. Invitations are generated as links for an owner/admin to share; no invitation email is sent yet. Owners and admins can change employee roles and disable/reactivate non-owner accounts; admins cannot grant admin privileges, and a user cannot disable their own account.
 - Important limitation: this is a single legacy workspace with team accounts. It is not yet multi-company SaaS. Customer-data tables and every existing SQL query still need company_id ownership and enforced tenant scoping before a second company can be enabled. Do not onboard unrelated companies.
-- These tests characterize the existing single-admin boundary only. They do not prove tenant isolation, employee roles, PostgreSQL compatibility, or production readiness.
+- These tests cover the existing workflow, account/role foundation, and a cross-company isolation case on SQLite. They do not prove PostgreSQL compatibility, full relational constraints, account recovery, public tenant onboarding, or production readiness.
 - Latest GitHub Actions verification on 21 December 2026: all 46 discovered unit tests passed on Python 3.12; the separate application smoke/compile workflow also passed. This verifies the current single-workspace account foundation and existing app behavior, not multi-company tenant isolation or PostgreSQL readiness.
 
 ## Current known blockers (verified in the current code)
 
 - One legacy workspace with owner/admin/agent/viewer accounts and invitation flow; no self-service company registration or multi-company access yet.
-- Customer-data tables do not yet carry company IDs and SQL is not tenant-scoped.
+- Company IDs and session-scoped SQL are now present for the six existing customer-data tables, with a two-company isolation regression test. However, the schema still lacks comprehensive composite foreign keys and PostgreSQL migrations, and there is no public company-registration/onboarding flow.
 - Assignment is still free text and is not yet linked to an employee user ID.
 - Render configuration sets DATABASE_PATH to /tmp/guestflow.db.
 - No automated off-site backup/restore workflow.
