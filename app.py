@@ -379,7 +379,7 @@ def tasks_from_brief(eid):
         existing = {r[0] for r in c.execute("SELECT title FROM enquiry_tasks WHERE enquiry_id=? AND company_id=?", (eid, current_company_id())).fetchall()}
         for title in brief["actions"]:
             if title not in existing:
-                c.execute("INSERT INTO enquiry_tasks(enquiry_id,title,created_at) VALUES(?,?,?)", (eid, title, now()))
+                c.execute("INSERT INTO enquiry_tasks(enquiry_id,title,created_at,company_id) VALUES(?,?,?,?)", (eid, title, now(), current_company_id()))
     log(eid, "brief_tasks_created", "Suggested operational actions added to the task list")
     return redirect(url_for("enquiry_detail", eid=eid))
 
@@ -400,7 +400,7 @@ def toggle_task(tid):
 def add_internal_note(eid):
     note = request.form.get("note", "").strip()[:3000]
     with db() as c:
-        if not c.execute("SELECT 1 FROM enquiries WHERE id=?", (eid,)).fetchone(): abort(404)
+        if not c.execute("SELECT 1 FROM enquiries WHERE id=? AND company_id=?", (eid, current_company_id())).fetchone(): abort(404)
         if note:
             c.execute("INSERT INTO internal_notes(enquiry_id,note,created_at,company_id) VALUES(?,?,?,?)", (eid, note, now(), current_company_id()))
     log(eid, "internal_note_added", "Internal team note")
@@ -446,7 +446,7 @@ def close_enquiry(eid):
         item = c.execute("SELECT status FROM enquiries WHERE id=? AND company_id=?", (eid, current_company_id())).fetchone()
         if not item: abort(404)
         next_status = apply_status_action(item["status"], "close")
-        c.execute("UPDATE enquiries SET status=? WHERE id=?", (next_status, eid))
+        c.execute("UPDATE enquiries SET status=? WHERE id=? AND company_id=?", (next_status, eid, current_company_id()))
     log(eid, "closed", "Enquiry closed by a team member")
     flash("Enquiry closed.", "success")
     return redirect(url_for("enquiry_detail", eid=eid))
@@ -480,13 +480,13 @@ def public_enquiry():
 @login_required
 def enquiry_detail(eid):
     with db() as c:
-        item = c.execute("SELECT * FROM enquiries WHERE id=?", (eid,)).fetchone()
+        item = c.execute("SELECT * FROM enquiries WHERE id=? AND company_id=?", (eid, current_company_id())).fetchone()
         if not item: abort(404)
         if item["status"] == "new":
             next_status = apply_status_action(item["status"], "start_work")
             c.execute("UPDATE enquiries SET status=? WHERE id=?", (next_status, eid))
-            c.execute("INSERT INTO activity(enquiry_id,action,details,created_at) VALUES(?,?,?,?)",
-                      (eid, "work_started", "Enquiry opened by a team member", now()))
+            c.execute("INSERT INTO activity(enquiry_id,action,details,created_at,company_id) VALUES(?,?,?,?,?)",
+                      (eid, "work_started", "Enquiry opened by a team member", now(), current_company_id()))
             item = c.execute("SELECT * FROM enquiries WHERE id=?", (eid,)).fetchone()
         activities = c.execute("SELECT * FROM activity WHERE enquiry_id=? AND company_id=? ORDER BY id DESC", (eid, current_company_id())).fetchall()
         templates = c.execute("SELECT * FROM reply_templates WHERE company_id=? ORDER BY title", (current_company_id(),)).fetchall()
@@ -530,7 +530,7 @@ Return only the proposed email reply."""
             current = c.execute("SELECT status FROM enquiries WHERE id=? AND company_id=?", (eid, current_company_id())).fetchone()
             if not current: abort(404)
             next_status = apply_status_action(current["status"], "edit_draft")
-            c.execute("UPDATE enquiries SET draft=?,status=? WHERE id=?", (draft, next_status, eid))
+            c.execute("UPDATE enquiries SET draft=?,status=? WHERE id=? AND company_id=?", (draft, next_status, eid, current_company_id()))
         log(eid, "draft_created", "AI generated a draft; human review required. Any previous approval was reset.")
         flash("Draft created. Review it before sending.", "success")
     except Exception as exc:
@@ -581,7 +581,7 @@ def send_reply(eid):
             server.login(os.environ["SMTP_USER"], os.environ["SMTP_PASSWORD"])
             server.send_message(msg)
         with db() as c:
-            c.execute("UPDATE enquiries SET status=? WHERE id=?", (apply_status_action(item["status"], "send"), eid))
+            c.execute("UPDATE enquiries SET status=? WHERE id=? AND company_id=?", (apply_status_action(item["status"], "send"), eid, current_company_id()))
         log(eid, "sent", "Reply sent by SMTP after human action")
         flash("Reply sent.", "success")
     except Exception:
