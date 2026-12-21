@@ -69,11 +69,11 @@ Assignments must reference a user in the same company (composite constraint on c
 - Added a GitHub Actions workflow to run the unittest suite on pushes to main/feature branches and on pull requests.
 - Added support for a Werkzeug password hash in `ADMIN_PASSWORD_HASH`; it takes precedence over the legacy plaintext `ADMIN_PASSWORD` setting. Existing deployments remain compatible during migration.
 - These tests characterize the existing single-admin boundary only. They do not prove tenant isolation, employee roles, PostgreSQL compatibility, or production readiness.
-- CI execution for the newly added workflow has not yet been observed/verified; do not treat the workflow definition itself as a passing test result.
+- GitHub Actions run #17 completed successfully on 21 December 2026: all 28 discovered tests passed, including the new route and password-hash tests. This verifies the current prototype test suite, not multi-tenant or PostgreSQL readiness.
 
 ## Current known blockers (verified in the current code)
 
-- Single shared ADMIN_EMAIL / ADMIN_PASSWORD login; no user or company model.
+- Single shared admin login (supports hashed password configuration); no user or company model.
 - Tenant-owned tables do not have company IDs and SQL is not tenant-scoped.
 - Assignment is free text.
 - Render configuration sets DATABASE_PATH to /tmp/guestflow.db.
