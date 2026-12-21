@@ -78,6 +78,7 @@ class MailProviderTests(unittest.TestCase):
 
     @patch("mail_providers._request")
     def test_gmail_reply_uses_original_thread_and_message_headers(self, request):
+        request.return_value = {"id": "sent-message"}
         result = mail.send_reply("google", "access-token", {
             "provider_message_id": "m1", "provider_thread_id": "t1",
             "internet_message_id": "<original@example.test>",
@@ -90,7 +91,7 @@ class MailProviderTests(unittest.TestCase):
         raw = base64.urlsafe_b64decode(payload["raw"] + "=" * (-len(payload["raw"]) % 4))
         self.assertIn(b"In-Reply-To: <original@example.test>", raw)
         self.assertIn(b"Subject: Re: Tour question", raw)
-        self.assertEqual(result, {})
+        self.assertEqual(result, {"id": "sent-message"})
 
 
 if __name__ == "__main__":
