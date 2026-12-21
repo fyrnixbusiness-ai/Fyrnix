@@ -81,7 +81,7 @@ Assignments must reference a user in the same company (composite constraint on c
 
 - One legacy workspace with owner/admin/agent/viewer accounts and invitation flow; no self-service company registration or multi-company access yet.
 - Company IDs and session-scoped SQL are now present for the six existing customer-data tables, with a two-company isolation regression test. However, the schema still lacks comprehensive composite foreign keys and PostgreSQL migrations, and there is no public company-registration/onboarding flow.
-- Assignment is still free text and is not yet linked to an employee user ID.
+- New enquiry assignments now select active employees from the authenticated company and store the employee user ID; attempts to assign a user from another company are rejected. Historical free-text assignment values remain for backward compatibility.
 - Render configuration sets DATABASE_PATH to /tmp/guestflow.db.
 - No automated off-site backup/restore workflow.
 - Mail sending in the current app remains SMTP-only; OAuth mailbox connection and inbound sync are not yet wired into application routes or tenant-scoped persistence. A provider adapter module now contains Gmail/Microsoft OAuth URL and code-exchange helpers, signed company/user-bound OAuth state, Fernet token encryption helpers, normalized inbox fetching, and thread-aware reply calls. It is not a production integration until the tenant model, mailbox persistence, callbacks, sync worker, and end-to-end provider tests are complete.
