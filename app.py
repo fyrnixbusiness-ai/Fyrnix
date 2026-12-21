@@ -246,10 +246,10 @@ def current_company_id():
     return session.get("company_id", "legacy-company")
 
 
-def log(enquiry_id, action, details=""):
+def log(enquiry_id, action, details="", company_id=None):
     with db() as c:
         c.execute("INSERT INTO activity(enquiry_id,action,details,created_at,company_id) VALUES(?,?,?,?,?)",
-                  (enquiry_id, action, details, now(), current_company_id()))
+                  (enquiry_id, action, details, now(), company_id or current_company_id()))
 
 def is_safe_redirect(target):
     """Allow only same-origin absolute paths for post-login redirects."""
@@ -516,13 +516,15 @@ def public_enquiry():
             priority = "high" if re.search(r"\b(urgent|asap|today|tomorrow|soon)\b", message, re.I) else "normal"
             destination = next((d for d in ("Golden Circle", "Reykjavik", "South Coast", "Northern Lights") if d.lower() in message.lower()), "")
             travel_date = next(iter(re.findall(r"\b(?:\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?|\d{1,2}\s+[A-Za-z]+(?:\s+\d{4})?)\b", message)), "")
-            cur = c.execute("INSERT INTO enquiries(name,email,subject,message,created_at,category,priority,destination,travel_date,has_missing_info,language) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                            (name, email, subject, message, now(), category, priority, destination, travel_date, 1, language))
+            cur = c.execute("INSERT INTO enquiries(name,email,subject,message,created_at,category,priority,destination,travel_date,has_missing_info,language,company_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                            (name, email, subject, message, now(), category, priority, destination, travel_date, 1, language, "legacy-company"))
             eid = cur.lastrowid
-            saved_item = c.execute("SELECT * FROM enquiries WHERE id=? AND company_id=?", (eid, current_company_id())).fetchone()
+            saved_item = c.execute("SELECT * FROM enquiries WHERE id=? AND company_id=?", (eid, "legacy-company")).fetchone()
             brief = build_enquiry_brief(saved_item)
-            c.execute("UPDATE enquiries SET has_missing_info=? WHERE id=? AND company_id=?", (1 if brief["missing"] else 0, eid, current_company_id()))
-        log(eid, "received", "Submitted through the enquiry form")
+            c.execute("UPDATE enquiries SET has_missing_info=? WHERE id=? AND company_id=?", (1 if brief["missing"] else 0, eid, "legacy-company"))
+        # The public form is currently the intake channel for the single legacy workspace.
+        # It must not inherit a different authenticated workspace from the visitor's session.
+        log(eid, "received", "Submitted through the enquiry form", company_id="legacy-company")
         return render_template("submitted.html")
     return render_template("public_form.html")
 
