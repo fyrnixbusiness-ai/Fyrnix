@@ -70,14 +70,17 @@ Assignments must reference a user in the same company (composite constraint on c
 - Added support for a Werkzeug password hash in `ADMIN_PASSWORD_HASH`; it takes precedence over the legacy plaintext `ADMIN_PASSWORD` setting. Existing deployments remain compatible during migration.
 - Added baseline browser security response headers (content-type sniffing protection, clickjacking protection, referrer policy, restricted device permissions, frame-ancestor policy, and HSTS on HTTPS) with regression tests.
 - Added a rolling 15-minute IP-based login throttle (10 failed attempts), expired-attempt cleanup, and reset after successful authentication, with regression tests. It deliberately does not trust arbitrary forwarded-IP headers.
+- Added a company record and per-user accounts with stored password hashes, company-bound invitation records, 48-hour single-use invitation tokens stored only as SHA-256 hashes, account activation, active-user/company checks on every request, and server-side owner/admin/agent/viewer role enforcement. Viewer accounts are read-only. The legacy admin environment settings bootstrap the initial workspace owner only; subsequent authentication uses the account's stored password hash.
+- Added a team management page and invitation acceptance flow. Invitations are generated as links for an owner/admin to share; no invitation email is sent yet.
+- Important limitation: this is a single legacy workspace with team accounts. It is not yet multi-company SaaS. Customer-data tables and every existing SQL query still need company_id ownership and enforced tenant scoping before a second company can be enabled. Do not onboard unrelated companies.
 - These tests characterize the existing single-admin boundary only. They do not prove tenant isolation, employee roles, PostgreSQL compatibility, or production readiness.
 - GitHub Actions push run #29 completed successfully on 21 December 2026: all 32 discovered tests passed on Python 3.12. This verifies the current single-workspace prototype test suite, not multi-tenant or PostgreSQL readiness.
 
 ## Current known blockers (verified in the current code)
 
-- Single shared admin login (supports hashed password configuration and IP-based failed-login throttling); no user or company model.
-- Tenant-owned tables do not have company IDs and SQL is not tenant-scoped.
-- Assignment is free text.
+- One legacy workspace with owner/admin/agent/viewer accounts and invitation flow; no self-service company registration or multi-company access yet.
+- Customer-data tables do not yet carry company IDs and SQL is not tenant-scoped.
+- Assignment is still free text and is not yet linked to an employee user ID.
 - Render configuration sets DATABASE_PATH to /tmp/guestflow.db.
 - No automated off-site backup/restore workflow.
 - Mail sending in the current app remains SMTP-only; OAuth mailbox connection and inbound sync are not yet wired into application routes or tenant-scoped persistence. A provider adapter module now contains Gmail/Microsoft OAuth URL and code-exchange helpers, signed company/user-bound OAuth state, Fernet token encryption helpers, normalized inbox fetching, and thread-aware reply calls. It is not a production integration until the tenant model, mailbox persistence, callbacks, sync worker, and end-to-end provider tests are complete.
