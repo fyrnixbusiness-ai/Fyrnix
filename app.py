@@ -47,6 +47,7 @@ def db():
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 def init_db():
@@ -143,6 +144,42 @@ def init_db():
             if "company_id" not in table_columns:
                 c.execute(f"ALTER TABLE {table} ADD COLUMN company_id TEXT NOT NULL DEFAULT 'legacy-company'")
             c.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_company_id ON {table}(company_id)")
+        for table in ("enquiries", "knowledge", "reply_templates", "activity", "enquiry_tasks", "internal_notes"):
+            c.execute(f"""
+                CREATE TRIGGER IF NOT EXISTS trg_{table}_company_insert
+                BEFORE INSERT ON {table}
+                WHEN NOT EXISTS (SELECT 1 FROM companies WHERE id=NEW.company_id)
+                BEGIN SELECT RAISE(ABORT, 'invalid company ownership'); END
+            """)
+            c.execute(f"""
+                CREATE TRIGGER IF NOT EXISTS trg_{table}_company_update
+                BEFORE UPDATE OF company_id ON {table}
+                WHEN NOT EXISTS (SELECT 1 FROM companies WHERE id=NEW.company_id)
+                BEGIN SELECT RAISE(ABORT, 'invalid company ownership'); END
+            """)
+        for table in ("activity", "enquiry_tasks", "internal_notes"):
+            c.execute(f"""
+                CREATE TRIGGER IF NOT EXISTS trg_{table}_parent_insert
+                BEFORE INSERT ON {table}
+                WHEN NEW.enquiry_id IS NOT NULL AND NOT EXISTS (
+                    SELECT 1 FROM enquiries WHERE id=NEW.enquiry_id AND company_id=NEW.company_id
+                )
+                BEGIN SELECT RAISE(ABORT, 'cross-company parent reference'); END
+            """)
+        c.executescript("""
+            CREATE TRIGGER IF NOT EXISTS trg_enquiry_assignment_insert
+            BEFORE INSERT ON enquiries
+            WHEN NEW.assigned_user_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM users WHERE id=NEW.assigned_user_id AND company_id=NEW.company_id
+            )
+            BEGIN SELECT RAISE(ABORT, 'cross-company assignment'); END;
+            CREATE TRIGGER IF NOT EXISTS trg_enquiry_assignment_update
+            BEFORE UPDATE OF assigned_user_id, company_id ON enquiries
+            WHEN NEW.assigned_user_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM users WHERE id=NEW.assigned_user_id AND company_id=NEW.company_id
+            )
+            BEGIN SELECT RAISE(ABORT, 'cross-company assignment'); END;
+        """)
         columns = {row[1] for row in c.execute("PRAGMA table_info(enquiries)").fetchall()}
         # Migrate the former pseudo-status: a saved draft is work in progress, not a workflow state.
         c.execute("UPDATE enquiries SET status='in_progress' WHERE status='draft'")
