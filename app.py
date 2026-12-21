@@ -683,7 +683,7 @@ def team():
         email = request.form.get("email", "").strip().lower()
         display_name = request.form.get("display_name", "").strip()[:120]
         role = request.form.get("role", "agent")
-        if not re.fullmatch(r"[^@\\s]+@[^@\\s]+\\.[^@\\s]+", email) or not display_name or role not in ("admin", "agent", "viewer"):
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email) or not display_name or role not in ("admin", "agent", "viewer"):
             abort(400)
         token = secrets.token_urlsafe(32)
         token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
